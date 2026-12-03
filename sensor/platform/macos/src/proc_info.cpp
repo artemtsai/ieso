@@ -12,6 +12,7 @@
 
 #include <array>
 #include <cerrno>
+#include <vector>
 
 #include "ieso/macos/cf_ref.hpp"
 
@@ -101,6 +102,19 @@ SRESULT task_info(pid_t pid, TaskInfo& out) {
   out.rss_bytes = ti.pti_resident_size;
   out.threads = static_cast<std::uint32_t>(ti.pti_threadnum);
   return SRESULT::Ok;
+}
+
+SRESULT pid_of_thread(std::uint64_t tid, pid_t& out) {
+  std::vector<pid_t> pids;
+  HS_RETURN_IF_FAILED(list_pids(pids));
+  for (const pid_t pid : pids) {
+    proc_threadinfo info{};
+    if (pid > 0 && proc_pidinfo(pid, PROC_PIDTHREADID64INFO, tid, &info, sizeof(info)) == static_cast<int>(sizeof(info))) {
+      out = pid;
+      return SRESULT::Ok;
+    }
+  }
+  return SRESULT::NotFound;
 }
 
 SRESULT fd_count(pid_t pid, std::uint32_t& out) {

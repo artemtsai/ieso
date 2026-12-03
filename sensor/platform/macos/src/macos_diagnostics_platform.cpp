@@ -8,6 +8,8 @@
 #include <curl/curl.h>
 #include <unistd.h>
 
+#include <cstdlib>
+
 #include <fstream>
 #include <iterator>
 
@@ -233,7 +235,11 @@ SRESULT MacosDiagnosticsPlatform::run_probe(const std::string& probe_id, std::st
     r = append_command({"/usr/bin/systemextensionsctl", "list"}, "systemextensionsctl list", output);
   } else if (probe_id == "svc.launchctl") {
     const std::string label = probes_.launchctl_label.empty() ? "com.ieso.demoapp.helper" : probes_.launchctl_label;
-    r = append_command({"/bin/launchctl", "print", "gui/" + std::to_string(getuid()) + "/" + label},
+    uid_t gui = getuid();  // as root via sudo, the user's GUI domain is the invoking user's, not root's
+    if (const char* sudo_uid = std::getenv("SUDO_UID"); geteuid() == 0 && sudo_uid != nullptr) {
+      gui = static_cast<uid_t>(std::strtoul(sudo_uid, nullptr, 10));
+    }
+    r = append_command({"/bin/launchctl", "print", "gui/" + std::to_string(gui) + "/" + label},
                        "launchctl print " + label, output);
   } else {
     return SRESULT::Unsupported;  // never reached: the actor checks the allowlist first

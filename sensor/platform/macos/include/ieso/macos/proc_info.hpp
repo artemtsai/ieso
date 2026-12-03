@@ -59,6 +59,15 @@ SRESULT bundle_info(const std::string& exe, std::string& bundle_id, std::string&
  */
 SRESULT task_info(pid_t pid, TaskInfo& out);
 
+/**
+ * @brief Finds the process a thread belongs to (PROC_PIDTHREADID64INFO across all pids).
+ * @param[in] tid 64-bit thread id (as `fs_usage` prints it).
+ * @param[out] out Owning pid.
+ * @return SRESULT::Ok, or NotFound (the thread exited, or another user's process without root).
+ * @note Scans every pid, so callers cache the answer per thread.
+ */
+SRESULT pid_of_thread(std::uint64_t tid, pid_t& out);
+
 /// @brief Open file descriptors (PROC_PIDLISTFDS). @param[in] pid Process. @param[out] out Count. @return Ok or NotFound.
 SRESULT fd_count(pid_t pid, std::uint32_t& out);
 

@@ -3,6 +3,7 @@
  * @brief libproc/sysctl helpers against the test process itself.
  */
 #include <gtest/gtest.h>
+#include <pthread.h>
 #include <unistd.h>
 
 #include <grp.h>
@@ -72,4 +73,14 @@ TEST(MacosIdentitySource, MissingPid) {
   MacosIdentitySource src;
   ProcessIdentity who;
   EXPECT_EQ(src.resolve(999999, who), SRESULT::NotFound);
+}
+
+/// A thread of this process maps back to this pid; an unknown thread id is NotFound.
+TEST(ProcInfo, PidOfThread) {
+  std::uint64_t tid = 0;
+  ASSERT_EQ(pthread_threadid_np(nullptr, &tid), 0);
+  pid_t pid = 0;
+  ASSERT_EQ(pid_of_thread(tid, pid), SRESULT::Ok);
+  EXPECT_EQ(pid, getpid());
+  EXPECT_EQ(pid_of_thread(0xFFFFFFFFFFFFull, pid), SRESULT::NotFound);
 }

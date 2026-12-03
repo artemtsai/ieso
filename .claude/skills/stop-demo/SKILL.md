@@ -16,7 +16,7 @@ Shortcut: `scripts/demo_down.sh [--wipe]` runs steps 1–3 in one go.
 ## 1. App and sensor (local processes)
 ```sh
 pkill -x DemoApp                                  # every DemoApp instance, including any opened by hand
-pkill -TERM -f "ieso-sensor --target"           # every sensor; SIGTERM lets it checkpoint the flight recorder
+pkill -TERM -f "ieso-sensor --target" || sudo pkill -TERM -f "ieso-sensor --target"   # root sensor needs sudo
 sleep 2; pgrep -fl ieso-sensor && pkill -KILL -f "ieso-sensor --target"   # only if one ignored SIGTERM
 ```
 SIGTERM matters: on a clean shutdown the sensor writes its flight-recorder checkpoint (NFR-11) and flushes the
@@ -49,6 +49,8 @@ didn't start.
 - **Crash reports:** DemoApp's own reports in `~/Library/Logs/DiagnosticReports/` belong to macOS. Leave them alone.
 
 ## Notes
+- **Root sensor:** `demo_up.sh` starts the sensor as root by default, so stopping it may ask for your password.
+  `demo_down.sh` also stops a leftover `fs_usage` if a killed sensor left one behind.
 - **Probe limit:** a raised `IESO_PROBES_PER_ENDPOINT_HOUR` disappears with the containers. The next `up` without
   the variable is back at 20 per hour.
 - **Bringing it back:** use `/run-demo`. After a plain stop (no wipe), the fleet and earlier reports are still

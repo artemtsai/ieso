@@ -179,6 +179,22 @@ SRESULT ResourceAnomalyDetected::fields(Fields& out) const {
   return add_d(out, "trend", trend);
 }
 
+SRESULT FileAccessObserved::fields(Fields& out) const {
+  HS_RETURN_IF_FAILED(add(out, "path", path));  // home path redacted
+  HS_RETURN_IF_FAILED(add(out, "operation", operation));
+  HS_RETURN_IF_FAILED(add(out, "process", process, true));
+  HS_RETURN_IF_FAILED(add(out, "pid", pid));
+  HS_RETURN_IF_FAILED(add(out, "source", source));
+  return add(out, "coalesced", coalesced);
+}
+
+SRESULT BehaviorObserved::fields(Fields& out) const {
+  HS_RETURN_IF_FAILED(add(out, "action", action));
+  HS_RETURN_IF_FAILED(add(out, "subsystem", subsystem));
+  HS_RETURN_IF_FAILED(add(out, "category", category));
+  return add(out, "pid", pid);
+}
+
 SRESULT DiagnosticEscalationRequested::fields(Fields& out) const {
   HS_RETURN_IF_FAILED(add(out, "reason", reason));
   HS_RETURN_IF_FAILED(add(out, "subsystem", subsystem));

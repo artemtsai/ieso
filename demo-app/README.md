@@ -1,12 +1,24 @@
 # demo-app
 
 `DemoApp`: a small "business-critical" macOS app (Swift + AppKit, a single file) used as the black-box target.
-The sensor never links against it; it observes it from outside only.
+The sensor never links against it; it observes it from outside only. Its window is titled **Robot**; the bundle and
+process stay `DemoApp`, which is what the sensor targets.
+
+The window, top to bottom:
+- **Status:** a large "Healthy" in green. It turns red with the error after a fault, and orange while leaking.
+- **Behavior:** *Turn Left* / *Turn Right*. Each click logs `robot action: turn_left|turn_right` (category
+  `behavior`), which the sensor's Behavior Detector turns into a `BehaviorObserved` detection (FR-20).
+- **Cyber Security:** the five fault buttons in the table below.
+- **Data Protection:** *Choose file…* writes the watch policy, `~/Library/Application Support/ieso/file-watch.json`,
+  which stands in for a policy from the admin. The status then reads *Protected*. Five buttons touch the file: read,
+  append, chmod, rename and restore, delete and restore. Any other process touching it is detected too (FR-19).
 
 ```sh
 demo-app/build.sh                                         # -> build/demo-app/DemoApp.app (bundle id com.ieso.demoapp)
 open build/demo-app/DemoApp.app                           # click a fault button
 open -n build/demo-app/DemoApp.app --args --fault crash --after 4   # automation
+open -n build/demo-app/DemoApp.app --args --fault turn-left --after 3   # robot behavior
+open -n build/demo-app/DemoApp.app --args --watch-file ~/Documents/ieso-watched.txt   # protect a file
 ```
 
 | Fault | What the app does | What the sensor should see |
@@ -16,6 +28,7 @@ open -n build/demo-app/DemoApp.app --args --fault crash --after 4   # automation
 | `leak` | retains +20 MB/s | `ResourceAnomalyDetected` `rss_growth` |
 | `network` | calls an unroutable backend, shows "Cannot reach server" | error `LogRecordObserved`, `UserVisibleErrorObserved` |
 | `permission` | reads a privacy-protected file, shows "Permission denied" | `UserVisibleErrorObserved` with the home path redacted |
+| `turn-left`, `turn-right` | logs the robot action | `LogRecordObserved` → `BehaviorObserved` |
 
 The app logs through `os.Logger(subsystem: "com.ieso.demoapp")`. Its `debug` heartbeat shows up only when the
 sensor escalates the subsystem's log level (needs root).

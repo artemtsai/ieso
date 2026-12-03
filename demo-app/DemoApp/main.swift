@@ -1,4 +1,5 @@
-// DemoApp: a small "business-critical" macOS app with fault switches.
+// DemoApp: a small "business-critical" macOS app with fault switches. Its window is titled "Robot": it plays the
+// controller of a robot, whose actions (Behavior group) the sensor sees in the app's own log (FR-20).
 // The sensor observes it only from the outside (we pretend we do not own this source).
 //
 // Faults (buttons, or CLI for automation:  DemoApp --fault <name> [--after <seconds>]):
@@ -10,11 +11,18 @@
 //               through the proxy (like a corporate laptop); a TLS-inspecting proxy then breaks the pinned chain.
 //               Without --backend it calls an unroutable host.
 //   permission  read a privacy-protected file, log the error, show "Permission denied"
+//
+// Watched file (FR-19), a separate group: choose a file (or pass --watch-file PATH). DemoApp writes the choice to
+// ~/Library/Application Support/ieso/file-watch.json, a stand-in for a watch policy an admin would push from the
+// control plane; the sensor reads that file, never DemoApp itself. The touch buttons access the file from DemoApp,
+// and any other process (cat, an editor, Finder) is detected the same way.
 
 import AppKit
 import os
 
 let appLog = Logger(subsystem: "com.ieso.demoapp", category: "app")
+/// Robot actions. The sensor's Behavior Detector reads "robot action: <name>" lines in this category (FR-20).
+let robotLog = Logger(subsystem: "com.ieso.demoapp", category: "behavior")
 let netLog = Logger(subsystem: "com.ieso.demoapp", category: "network")
 
 /// Pins the backend's own CA (anchor-only trust), like apps that ship their backend certificate.
@@ -62,10 +70,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var leakTimer: Timer?
     var heartbeat: Timer?
     var leakBytes = 0
+    var watchedPath: String?
+    var watchedLabel: NSTextField!
+    var watchStatus: NSTextField!
+    var touchButtons: [NSButton] = []
+    var behaviorStatus: NSTextField!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildWindow()
         appLog.info("DemoApp \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?", privacy: .public) started")
+        loadWatchedFile()
         heartbeat = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { _ in
             appLog.debug("heartbeat: ui ok, leaked=\(self.leakBytes, privacy: .public) bytes")  // visible only when escalated
         }
@@ -77,14 +91,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: UI
 
     private func buildWindow() {
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 300),
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 640),
                           styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
-        window.title = "DemoApp: Business Critical"
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 10
-        stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
+        window.title = "Robot"
+        let root = NSStackView()
+        root.orientation = .vertical
+        root.alignment = .leading
+        root.spacing = 14
+        root.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
+
+        // Global status first: large, green while healthy, red after a fault (see setStatus).
+        status = NSTextField(labelWithString: "Healthy")
+        status.font = NSFont.systemFont(ofSize: 22, weight: .semibold)
+        status.textColor = .systemGreen
+        root.addArrangedSubview(status)
+
+        // Group 1: the robot's behavior (FR-20).
+        let behaviorStack = column()
+        behaviorStack.addArrangedSubview(row([NSButton(title: "Turn Left", target: self, action: #selector(turnLeft)),
+                                              NSButton(title: "Turn Right", target: self, action: #selector(turnRight))]))
+        behaviorStatus = NSTextField(labelWithString: "No action yet")
+        behaviorStatus.textColor = .secondaryLabelColor
+        behaviorStack.addArrangedSubview(behaviorStatus)
+        root.addArrangedSubview(group("Behavior", behaviorStack))
+
+        // Group 2: the app's own faults.
+        let faultStack = column()
         let faults: [(String, Selector)] = [
             ("Hang main thread (30 s)", #selector(faultHang)),
             ("Crash (EXC_BAD_ACCESS)", #selector(faultCrash)),
@@ -93,14 +125,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ("Permission denied", #selector(faultPermission)),
         ]
         for (title, action) in faults {
-            stack.addArrangedSubview(NSButton(title: title, target: self, action: action))
+            faultStack.addArrangedSubview(NSButton(title: title, target: self, action: action))
         }
-        status = NSTextField(labelWithString: "Healthy")
-        stack.addArrangedSubview(status)
-        window.contentView = stack
+        root.addArrangedSubview(group("Cyber Security", faultStack))
+
+        // Group 3: the watched file (FR-19).
+        let fileStack = column()
+        let note = NSTextField(wrappingLabelWithString:
+            "Demo control panel: stands in for a watch policy from the admin. Any process touching this file is a detection.")
+        note.font = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
+        note.textColor = .secondaryLabelColor
+        note.preferredMaxLayoutWidth = 440
+        fileStack.addArrangedSubview(note)
+        watchedLabel = NSTextField(labelWithString: "No file chosen")
+        watchedLabel.lineBreakMode = .byTruncatingMiddle
+        watchedLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 440).isActive = true
+        fileStack.addArrangedSubview(row([NSButton(title: "Choose file…", target: self, action: #selector(chooseFile)),
+                                          watchedLabel]))
+        let touches: [(String, Selector)] = [
+            ("Read it", #selector(touchRead)),
+            ("Append a line", #selector(touchAppend)),
+            ("Change permissions", #selector(touchPermissions)),
+            ("Rename and restore", #selector(touchRename)),
+            ("Delete and restore", #selector(touchDelete)),
+        ]
+        touchButtons = touches.map { NSButton(title: $0.0, target: self, action: $0.1) }
+        fileStack.addArrangedSubview(row(Array(touchButtons[0..<3])))
+        fileStack.addArrangedSubview(row(Array(touchButtons[3..<5])))
+        watchStatus = NSTextField(labelWithString: "Not protected")
+        watchStatus.textColor = .secondaryLabelColor
+        fileStack.addArrangedSubview(watchStatus)
+        root.addArrangedSubview(group("Data Protection", fileStack))
+
+        window.contentView = root
         window.center()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func column() -> NSStackView {
+        let s = NSStackView()
+        s.orientation = .vertical
+        s.alignment = .leading
+        s.spacing = 8
+        return s
+    }
+
+    private func row(_ views: [NSView]) -> NSStackView {
+        let s = NSStackView(views: views)
+        s.orientation = .horizontal
+        s.spacing = 8
+        return s
+    }
+
+    private func group(_ title: String, _ content: NSView) -> NSBox {
+        let box = NSBox()
+        box.title = title
+        box.contentViewMargins = NSSize(width: 12, height: 10)
+        box.contentView = content
+        box.widthAnchor.constraint(equalToConstant: 480).isActive = true
+        return box
     }
 
     private func scheduleFaultFromArguments() {
@@ -118,6 +202,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case "leak": self.faultLeak()
             case "network": self.faultNetwork()
             case "permission": self.faultPermission()
+            case "turn-left": self.turnLeft()
+            case "turn-right": self.turnRight()
             default: appLog.error("unknown fault '\(fault, privacy: .public)'")
             }
         }
@@ -125,6 +211,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func showError(_ title: String, _ detail: String) {
         status.stringValue = title
+        status.textColor = .systemRed
         let alert = NSAlert()
         alert.alertStyle = .critical
         alert.messageText = title
@@ -132,6 +219,119 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.addButton(withTitle: "OK")
         alert.runModal()
     }
+
+    // MARK: Watched file (FR-19)
+
+    /// Where the sensor reads the demo watch policy (a stand-in for a control-plane policy).
+    private var policyURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/ieso/file-watch.json")
+    }
+
+    private func loadWatchedFile() {
+        if let path = argument("--watch-file") {
+            setWatchedFile(path)
+        } else if let data = try? Data(contentsOf: policyURL),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let paths = json["paths"] as? [String], let first = paths.first {
+            showWatched(first)
+        } else {
+            showWatched(nil)
+        }
+    }
+
+    private func showWatched(_ path: String?) {
+        watchedPath = path
+        watchedLabel.stringValue = path ?? "No file chosen"
+        touchButtons.forEach { $0.isEnabled = path != nil }
+        watchStatus.stringValue = path == nil ? "Not protected" : "Protected"
+    }
+
+    private func setWatchedFile(_ path: String) {
+        do {
+            try FileManager.default.createDirectory(at: policyURL.deletingLastPathComponent(),
+                                                    withIntermediateDirectories: true)
+            let json = try JSONSerialization.data(withJSONObject: ["paths": [path]], options: [.prettyPrinted])
+            try json.write(to: policyURL, options: .atomic)
+            appLog.info("watch policy set (sensor picks it up within a second)")
+            showWatched(path)
+        } catch {
+            appLog.error("cannot write the watch policy: \(error.localizedDescription, privacy: .public)")
+            showError("Cannot set the watched file", error.localizedDescription)
+        }
+    }
+
+    @objc func chooseFile() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.message = "Choose the file to watch. Any process that touches it shows up in Grafana."
+        if panel.runModal() == .OK, let url = panel.url { setWatchedFile(url.path) }
+    }
+
+    private func touched(_ what: String) {
+        let time = DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .medium)
+        watchStatus.stringValue = "Protected · last touched by Robot: \(what) at \(time)"
+    }
+
+    private func withWatched(_ what: String, _ body: (URL) throws -> Void) {
+        guard let path = watchedPath else { return }
+        do {
+            try body(URL(fileURLWithPath: path))
+            touched(what)
+        } catch {
+            showError("Could not \(what) the watched file", error.localizedDescription)
+        }
+    }
+
+    @objc func touchRead() { withWatched("read") { _ = try Data(contentsOf: $0) } }
+
+    @objc func touchAppend() {
+        withWatched("append") { url in
+            let handle = try FileHandle(forWritingTo: url)
+            defer { try? handle.close() }
+            try handle.seekToEnd()
+            try handle.write(contentsOf: Data("touched by DemoApp at \(Date())\n".utf8))
+        }
+    }
+
+    @objc func touchPermissions() {
+        withWatched("chmod") { url in
+            let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+            let mode = (attrs[.posixPermissions] as? NSNumber)?.uint16Value ?? 0o644
+            let flipped = mode ^ 0o040  // toggle group-read
+            try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: flipped)], ofItemAtPath: url.path)
+        }
+    }
+
+    @objc func touchRename() {
+        withWatched("rename") { url in
+            let bak = url.appendingPathExtension("bak")
+            try FileManager.default.moveItem(at: url, to: bak)
+            try FileManager.default.moveItem(at: bak, to: url)
+        }
+    }
+
+    @objc func touchDelete() {
+        withWatched("delete") { url in
+            let content = try Data(contentsOf: url)
+            try FileManager.default.removeItem(at: url)
+            try content.write(to: url)
+        }
+    }
+
+    // MARK: Behavior (FR-20)
+
+    private func robot(_ action: String, _ label: String) {
+        robotLog.notice("robot action: \(action, privacy: .public)")  // the sensor's Behavior Detector reads this line
+        let time = DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .medium)
+        behaviorStatus.stringValue = "Last action: \(label) at \(time)"
+    }
+
+    @objc func turnLeft() { robot("turn_left", "turn left") }
+
+    @objc func turnRight() { robot("turn_right", "turn right") }
 
     // MARK: Faults
 
@@ -151,6 +351,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard leakTimer == nil else { return }
         appLog.error("image cache eviction disabled (leak starts)")
         status.stringValue = "Leaking..."
+        status.textColor = .systemOrange
         leakTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             guard let self else { return }
             self.leaked.append(Data(repeating: 0xAB, count: 2 * 1024 * 1024))  // touched, so it becomes resident
@@ -184,7 +385,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         session.dataTask(with: request) { data, response, error in
             if error == nil, let http = response as? HTTPURLResponse, http.statusCode == 200 {
                 netLog.info("backend sync ok (\(data?.count ?? 0, privacy: .public) bytes)")
-                DispatchQueue.main.async { self.status.stringValue = "Synced" }
+                DispatchQueue.main.async {
+                    self.status.stringValue = "Synced"
+                    self.status.textColor = .systemGreen
+                }
                 return
             }
             let message = pinned?.lastFailure ?? error?.localizedDescription ?? "unexpected response"

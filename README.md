@@ -103,6 +103,10 @@ Two constraints shape everything:
 - **Who was affected, without sending names.** Every detection in Grafana shows the account that ran the app, its
   groups, and the person's corporate identity and department. The Mac sends only pseudonymous, tenant-keyed HMAC
   refs; the control plane resolves them from a directory, and identity never reaches the AI investigator.
+- **Data protection.** Choose a file, and any process that touches it (read, write, rename, delete, permission
+  change) becomes a detection naming the process and its owner.
+- **Device behavior.** The demo app controls a "robot"; its turns, seen in the app's own log, show up as
+  behavior detections.
 - **TLS 1.3 + mutual TLS only**, on every hop from endpoint to backend. TLS 1.2 is refused on both sides, and events
   survive being offline in an at-least-once disk spool.
 - **Fleet differential diagnosis.** Over 200 simulated endpoints plus the real Mac, it finds which attribute the
@@ -184,6 +188,10 @@ the app in every way it can break and finding the cause in Grafana.
 ```sh
 scripts/demo_up.sh
 ```
+The sensor runs as **root**, as a production LaunchDaemon would, so sudo asks for your password once. Root lets it see
+file reads and name the process behind every file access. `scripts/demo_up.sh --no-root` skips sudo; watched files
+then report changes only.
+
 On the first run it builds the sensor and the demo app and generates the local certificates, which takes a few
 minutes. It then does the following:
 - starts Docker Desktop if needed;
@@ -193,7 +201,11 @@ minutes. It then does the following:
 - registers your macOS account in the directory, with a fictional corporate identity
   (`<you>@corp.example`, Engineering), so detections show who was affected;
 - starts the sensor in the background;
-- opens DemoApp, ready for you to click a fault button (skip with `--no-app`).
+- opens the demo app's **Robot** window (skip with `--no-app`). A large status line ("Healthy") sits on top, with
+  three groups below it:
+  - **Behavior:** *Turn Left* and *Turn Right*;
+  - **Cyber Security:** the five faults;
+  - **Data Protection:** choose a file to protect, plus buttons that touch it.
 
 It ends by printing the Grafana link. The script is safe to run again.
 
@@ -208,12 +220,20 @@ investigator's report and prints it with Grafana links:
 | `scripts/demo_fault.sh leak` | Memory grows by 20 MB/s until the sensor flags it, then the script closes the app | dark orange | `app_bug`, moderate confidence (no heap capture yet) |
 | `scripts/demo_fault.sh network` | The backend call goes through a TLS-inspecting proxy; the app pins its own CA and shows *Cannot reach server* | purple | `tls_interception` ~0.80–0.90, via the fleet diff and two signed probes |
 | `scripts/demo_fault.sh permission` | The app reads a privacy-protected file and shows *Permission denied* | yellow | `permission_denied` ~0.80–0.86 |
+| `scripts/demo_fault.sh file [PATH]` | Protects PATH (default `~/Documents/ieso-watched.txt`), then `cat`, a shell write and `chmod` touch it | green | none: file accesses are detections, not failures |
+| `scripts/demo_fault.sh turn-left` / `turn-right` | The robot turns; the app logs the action | blue | none: behaviors are detections, not failures |
 
 Other ways to break it:
-- **The DemoApp window** that `demo_up.sh` opens has a button for each fault. It's launched with the demo network
-  settings, so its *Network failure* button plays the same TLS-interception story as `demo_fault.sh network`.
+- **The Robot window** that `demo_up.sh` opens has a button for each fault in *Cyber Security*. It's launched with
+  the demo network settings, so its *Network failure* button plays the same TLS-interception story as
+  `demo_fault.sh network`.
+- **Data Protection:** *Choose file…* picks the file to protect, and the status turns to *Protected*. *Read it*,
+  *Append a line*, *Change permissions*, *Rename and restore* and *Delete and restore* each touch it. So does any
+  other app, editor or `cat` in Terminal.
+- **Behavior:** *Turn Left* and *Turn Right* each produce a blue behavior detection.
 - **Launch arguments:** `open -n build/demo-app/DemoApp.app --args --fault <crash|hang|leak|permission> --after 4`.
-- **Claude Code:** `/cause-crash`, `/cause-hang`, `/cause-leak`, `/cause-network` and `/cause-permission`.
+- **Claude Code:** `/cause-crash`, `/cause-hang`, `/cause-leak`, `/cause-network`, `/cause-permission`, `/cause-file`
+  and `/cause-behavior`.
 
 Crashing many times in a day makes macOS stop writing crash reports. The sensor still catches the crash from its
 exit signal and reports `DemoApp SIGSEGV (no crash report)`; with no stack to go on, the investigator answers
@@ -231,20 +251,20 @@ login is needed.
 | --- | --- | --- |
 | 1 | **endpoint** picker | Choose `ep-demo`, this Mac. The simulated fleet has no live metrics. |
 | 2 | **Incident (evidence filter)** | Filled in by a click in a table (8, 9, or a Detections row). Clear it to see every report's evidence again. |
-| 3 | **Marker toggles** | Show or hide one kind of incident marker. They double as the color legend: crash red, hang light blue, resource dark orange, network purple, permission yellow. |
+| 3 | **Marker toggles** | Show or hide one kind of incident marker. They double as the color legend: crash red, hang light blue, resource dark orange, network purple, permission yellow, Data Protection (file access) green, Behavior (robot actions) blue. |
 | 4 | **Time range** and refresh | Use "Last 15 minutes" or "Last 30 minutes" while you break the app. The view refreshes every 10 s. |
-| 5 | **Incident markers** | One dashed line per incident, across all four charts. Hover over a marker to see what happened (crash signature, hang duration or dialog text) and who was affected: account, groups and department. |
-| 6 | **Metric charts** | DemoApp's CPU, memory, threads and open files. The leak shows as memory climbing. |
+| 5 | **Incident markers** | One dashed line per incident on the CPU chart. Hover over a marker to see what happened (crash signature, hang duration or dialog text) and who was affected: account, groups and department. |
+| 6 | **CPU chart** | DemoApp's CPU, with the incident markers. Memory, threads and open files are still collected and stored in Prometheus (the leak detection uses memory); Explore → Prometheus shows them, e.g. `process_memory_rss_bytes{service_instance_id="ep-demo"}`. |
 | 7 | **Detections** table | One row per detection, with the person who was running the app (see below). |
 | 8 | **Incident** column | Click it to open that incident's **evidence chain**, full screen. Press **Esc** to come back. |
 | 9 | **Root cause**, colored by cause | Same click as 8. |
-| 10 | **User**, **Department**, **Groups** | Who was affected by the incident this report explains. |
+| 10 | **User**, **Department** | Who was affected by the incident this report explains. |
 | 11 | **Confidence** | Green at 80% or higher, orange from 50%, red below. |
 | 12 | **Reasoner** | Click it to open the round-by-round **reasoning trace**. Press **Esc** to come back. |
 | 13 | **Fleet impact** | The attribute the affected endpoints share, its lift, and how many more endpoints are at risk. |
 | 14 | **Investigation evidence chain** | The newest reports' evidence, root cause and fix. Further down: the raw incidents and every sanitized event. |
 
-The **evidence chain** (click 8 or 9) shows one report's reasoning as a list of concrete observations:
+The **evidence chain** (click 8 or 9, or an Incident in the Detections table) starts with the detection itself: what happened, who was affected, and whether it's investigated. File accesses and behaviors never are, and other incidents get a report within a minute or two. Below it comes the report's reasoning, as a list of concrete observations:
 
 <div align="center">
   <img src="docs/images/grafana-evidence.png" alt="The evidence chain for one network incident, with numbered callouts" width="900">
@@ -280,13 +300,15 @@ The **Detections** table (7) lists every detection on the endpoint with the pers
 | 1 | **Detection** | crash, hang, resource, network, permission or error, colored like the markers |
 | 2 | **User** | the macOS account that ran the app, resolved from the ref the Mac sent |
 | 3 | **Full name**, **Corporate user**, **Department** | the directory record for that account |
-| 4 | **Groups** | the account's primary group and its meaningful groups, then `+N more`; macOS service groups (`_…`, `com.apple.…`) are skipped |
-| 5 | **What happened** | the crash signature, hang duration, metric or dialog text |
-| 6 | **Incident** | click it to open the evidence chain, as in the reports table |
+| 4 | **What happened** | the crash signature, hang duration, metric or dialog text |
+| 5 | **Incident** | click it to open the evidence chain, as in the reports table |
+
+Groups aren't a table column, to keep rows short. They're still resolved: hover over a marker to see them in its
+tooltip, or open a row's raw line with Grafana's *Inspect*.
 
 `unknown user (ref 1a2b3c4d)` means the account isn't in the directory yet: add it with
 `PUT /v1/admin/directory` (see [backend/README.md](backend/README.md)). The Investigation reports table shows the
-same **User**, **Department** and **Groups** next to each root cause.
+same **User** and **Department** next to each root cause.
 
 Also useful:
 - **Explore** (compass icon) → **Loki**, for raw queries such as `{service_instance_id="ep-demo"}`. Add
@@ -306,6 +328,8 @@ scripts/demo_down.sh --wipe     # also deletes all demo data: a clean slate
 | A hang or error dialog isn't detected | Grant Accessibility to the app running the scripts, then run `demo_down.sh` and `demo_up.sh` again. |
 | `demo_up.sh` says a sensor is already running | `scripts/demo_down.sh` |
 | A report says `unknown`, and its probes show `429 probe budget exhausted` | The control plane allows 20 probes per endpoint per hour. For rehearsals, start with `IESO_PROBES_PER_ENDPOINT_HOUR=60 scripts/demo_up.sh`. |
+| File detections say `by an unknown process` and have no reads | The sensor isn't root (`--no-root`): only kqueue changes are seen. Run `scripts/demo_up.sh` without it. |
+| A file row names a process but shows `no identity` | That process (for example a one-shot `cat`) exited before its owner was looked up. Long-lived apps are attributed. |
 | A crash comes back as `no crash report` | macOS is throttling DemoApp's crash reports after many crashes; it eases over the day. |
 | Detections show `unknown user (ref …)` | The account isn't in the directory. `demo_up.sh` registers yours; for others, use `PUT /v1/admin/directory`. |
 | Detections show `no identity` | The sensor ran without `--identity-key`, so it sent no refs (by design). `demo_up.sh` passes it. |

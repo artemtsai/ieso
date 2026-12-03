@@ -61,10 +61,21 @@ also validates the FR-18 key file and prints whether identity stamping is on.
 | `log_collector/` (macOS) | `/usr/bin/log stream --style ndjson`, app + tccd predicate | `LogRecordObserved` |
 | `ui_observer/` (macOS) | AX messaging-timeout probe every 2 s; AXObserver on window/sheet creation | `ResponsivenessProbed`, `UserVisibleErrorObserved` |
 | `anomaly/` | 3 probe timeouts in a row, RSS slope, absolute limits, crash loop | `ProcessHangDetected`, `ResourceAnomalyDetected`, `DiagnosticEscalationRequested` |
+| `behavior_detector/` | judges the app's log lines: category `behavior`, `robot action: <name>` (`ieso/core/behavior.hpp`), 60/min cap (FR-20) | `BehaviorObserved` |
+| `file_watcher/` (macOS) | policy file (polled 1 s); kqueue vnode changes; `fs_usage` reads + process when root (thread → pid); coalesced 2 s, 30/min cap (`ieso/core/file_watch.hpp`, FR-19) | `FileAccessObserved` |
 | `diagnostics/` | freeze rings, budgeted `sample`, `log config` with auto-revert, bundle + SHA-256 | `IncidentBundleReady` |
 
 macOS OS helpers live in `sensor/platform/macos`: `proc_info`, `subprocess`, `cf_ref`, `macos_diagnostics_platform`,
 `macos_identity_source`.
+
+**Watched files and behaviors (FR-19, FR-20).**
+- **Watched files:** `--file-watch-policy FILE` (`{"paths": [...]}`, at most 8 absolute paths). Without it, the
+  File Watcher is idle.
+- **Root:** as root (`scripts/demo_up.sh` default), `fs_usage` adds reads and the process name. As the user, only
+  kqueue changes are reported, as `by an unknown process`.
+- **Identity:** the PII filter stamps a file access with the *accessing* process's owner, not the target app's.
+- **Behaviors:** these need no flag. The Behavior Detector judges the `LogRecordObserved` lines the Log Collector
+  already posts.
 
 **Identity stamping (FR-18).**
 - **Turning it on:** `--identity-key backend/certs/out/identity-hmac.key` (`tenant=` + `key=<hex>`). The

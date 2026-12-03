@@ -4,6 +4,8 @@
  */
 #include "pii_filter/pii_filter.hpp"
 
+#include <algorithm>
+
 #include "ieso/core/json.hpp"
 #include "ieso/core/trace.hpp"
 
@@ -40,6 +42,8 @@ SRESULT PiiFilter::sanitize(const Event& ev, std::shared_ptr<CloudEventSanitized
       std::string clean;
       HS_RETURN_IF_FAILED(f.free_text ? redactor_.redact_free_text(s, clean) : redactor_.redact(s, clean));
       HS_RETURN_IF_FAILED(Redactor::scrub_names(clean, owner_names_, s));  // target owner, known at run time
+      clean = s;
+      HS_RETURN_IF_FAILED(Redactor::scrub_names(clean, accessor_names_, s));  // FR-19 accessor, if any
     }
   }
   std::string data;
@@ -64,37 +68,61 @@ SRESULT PiiFilter::identity_enabled(bool& out) const {
   return SRESULT::Ok;
 }
 
+SRESULT PiiFilter::refs_for(std::int64_t pid, std::string& user, std::string& groups,
+                            std::vector<std::string>& names) {
+  user.clear();
+  groups.clear();
+  names.clear();
+  ProcessIdentity who;
+  const SRESULT r = identity_.source->resolve(pid, who);
+  if (HS_FAILED(r)) return r;
+  HS_RETURN_IF_FAILED(user_ref(identity_.key, who.user, user));
+  std::size_t n = 0;
+  for (const std::string& g : who.groups) {
+    if (n++ == kMaxIdentityGroups) break;
+    std::string ref;
+    HS_RETURN_IF_FAILED(group_ref(identity_.key, g, ref));
+    groups += (groups.empty() ? "" : ",") + ref;
+  }
+  names.push_back(who.user);  // only for scrubbing; never posted
+  return SRESULT::Ok;
+}
+
 SRESULT PiiFilter::observe(const Event& ev) {
   bool enabled = false;
   HS_RETURN_IF_FAILED(identity_enabled(enabled));
+  if (const auto* access = dynamic_cast<const FileAccessObserved*>(&ev)) {
+    // FR-19: who touched the file is the accessing process's owner, not the target app's.
+    accessor_user_ref_.clear();
+    accessor_group_refs_.clear();
+    accessor_names_.clear();
+    if (enabled && access->pid > 0) {
+      (void)refs_for(access->pid, accessor_user_ref_, accessor_group_refs_, accessor_names_);  // exited: no identity
+    }
+    return SRESULT::Ok;
+  }
   const auto* life = dynamic_cast<const TargetLifecycle*>(&ev);
   if (!enabled || life == nullptr || life->phase != "launch") return SRESULT::Ok;
-  ProcessIdentity who;
-  const SRESULT r = identity_.source->resolve(life->pid, who);
-  user_ref_.clear();
-  group_refs_.clear();
-  owner_names_.clear();
+  const SRESULT r = refs_for(life->pid, user_ref_, group_refs_, owner_names_);
   if (HS_FAILED(r)) {
     std::string_view why;
     (void)to_string(r, why);  // always Ok
     HS_TRACE_WARNING(kComponent, "owner of pid {} not resolved ({}); detections carry no identity", life->pid, why);
     return SRESULT::Ok;
   }
-  HS_RETURN_IF_FAILED(user_ref(identity_.key, who.user, user_ref_));
-  owner_names_.push_back(who.user);  // kept only to scrub it from strings; it is never posted
-  std::size_t n = 0;
-  for (const std::string& g : who.groups) {
-    if (n++ == kMaxIdentityGroups) break;
-    std::string ref;
-    HS_RETURN_IF_FAILED(group_ref(identity_.key, g, ref));
-    group_refs_ += (group_refs_.empty() ? "" : ",") + ref;
-  }
+  const std::size_t n = group_refs_.empty() ? 0 : 1 + std::count(group_refs_.begin(), group_refs_.end(), ',');
   // Raw names go out of scope here; only the refs are kept and logged.
   HS_TRACE_INFO(kComponent, "target owner resolved: user ref {} with {} group refs", user_ref_, n);
   return SRESULT::Ok;
 }
 
 SRESULT PiiFilter::stamp(const Event& ev, Fields& fields) const {
+  if (dynamic_cast<const FileAccessObserved*>(&ev) != nullptr) {  // the accessor, never the target owner
+    if (accessor_user_ref_.empty()) return SRESULT::Ok;
+    fields.push_back({"user_ref", FieldValue{accessor_user_ref_}, false, true});
+    fields.push_back({"group_refs", FieldValue{accessor_group_refs_}, false, true});
+    return SRESULT::Ok;
+  }
   if (user_ref_.empty()) return SRESULT::Ok;
   const auto* life = dynamic_cast<const TargetLifecycle*>(&ev);
   const bool carries = ev.hdr.cls == EventClass::Incident || (life != nullptr && life->phase == "launch");

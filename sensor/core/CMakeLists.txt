@@ -2,12 +2,14 @@
 # @brief Portable sensor core library (no Apple APIs).
 add_library(ieso_core STATIC
   src/base64.cpp
+  src/behavior.cpp
   src/bus.cpp
   src/capture_budget.cpp
   src/clock.cpp
   src/config.cpp
   ../ontology/events.cpp   # events ontology (sensor/ontology): compiled into core, which the bus depends on
   src/flight_recorder.cpp
+  src/file_watch.cpp
   src/flow_control.cpp
   src/hmac.cpp
   src/identity.cpp

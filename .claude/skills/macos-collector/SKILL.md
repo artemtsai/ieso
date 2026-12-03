@@ -19,6 +19,8 @@ in an `IEventSource` thread with a stop flag and bounded waits. C objects are ow
 | App logs | `/usr/bin/log stream --style ndjson --level debug --predicate 'process == "<app>" OR (process == "tccd" AND eventMessage CONTAINS "<app>")'` | `actors/log_collector` | none |
 | Log escalation | `/usr/bin/log config --subsystem <s> --mode level:debug` and `--reset` | `macos_diagnostics_platform` | **root** |
 | Stacks | `/usr/bin/sample <pid> <seconds>` | `macos_diagnostics_platform::capture_stacks` | same user (root for others) |
+| Watched files (FR-19) | kqueue `EVFILT_VNODE` on `open(O_EVTONLY)` fds; `/usr/bin/fs_usage -w -f filesys -e <own pid>` | `actors/file_watcher` | none for kqueue; **root** for `fs_usage` |
+| Thread → pid | `proc_pidinfo(pid, PROC_PIDTHREADID64INFO, tid)` across all pids (`pid_of_thread`) | `platform/macos/proc_info` | root for other users' processes |
 | Process owner (FR-18) | `proc_pidinfo(PROC_PIDTBSDINFO)` → `pbi_uid`; `getpwuid_r`; `getgrouplist` + `getgrgid_r` | `platform/macos/macos_identity_source`, used only by `pii_filter` | none |
 
 ## Pitfalls already hit (keep these behaviours)
@@ -74,6 +76,23 @@ in an `IEventSource` thread with a stop flag and bounded waits. C objects are ow
 - **User names hide in unusual paths.** For example, a temp path encodes `/Users/<name>/` as `-Users-<name>-`. The
   redactor scrubs the known account names (the sensor's own, and the target owner's) wherever they appear as whole
   words.
+
+- **`fs_usage`'s last column is `name.<thread id>`, not a pid.** Map the thread to its pid right away, while the
+  process is alive (`pid_of_thread`), and cache per thread. A one-shot `cat` may already be gone; then the pid stays
+  0 and no identity is stamped. Never report the thread id as a pid.
+- **`fs_usage` prints the path only on lookups and opens**, not on `read()` / `write()` (those show `F=<fd>`). Reads
+  are therefore detected from `open` with mode `R`. `stat`, `getattrlist` and `access` are ignored as metadata
+  noise. Exclude the sensor's own pid (`-e`), or its `O_EVTONLY` opens show up.
+- **`fs_usage` is system-wide and costs CPU.** Run it only while a file is watched, filter in-process, and never log
+  or store raw lines.
+- **Paths are canonical.** `/tmp` is `/private/tmp` in `fs_usage`. Canonicalize the policy paths with `realpath` of
+  the parent, which works before the file exists.
+- **Delete and rename end a vnode watch.** Close the fd and re-arm when a file appears at the path again (polled
+  every second).
+- **Running as root via sudo:** `$HOME` may not be the user's. Read crash reports from `SUDO_USER`'s home, use
+  `SUDO_UID` for `launchctl gui/<uid>`, and scrub `SUDO_USER`'s name in the redactor.
+- **Behavior lines (FR-20)** come from the app's own log (category `behavior`, `robot action: <name>`). The Log
+  Collector stays a pure collector; the Behavior Detector judges them.
 
 ## Permissions in production (DESIGN §2, privilege tiers)
 An MDM PPPC profile grants Accessibility (and FDA if a probe needs it) to the sensor binary silently. In the demo,

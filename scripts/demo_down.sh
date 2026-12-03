@@ -17,9 +17,13 @@ step "DemoApp and sensor"
 pkill -x DemoApp 2>/dev/null && echo "    DemoApp closed" || echo "    DemoApp not running"
 pids="$( { cat "$DATA/sensor.pid" 2>/dev/null; pgrep -f "ieso-sensor --target"; } | sort -u)"
 if [ -n "$pids" ]; then
-  kill -TERM $pids 2>/dev/null          # SIGTERM: the sensor saves its flight-recorder checkpoint and flushes the spool
-  for _ in 1 2 3 4; do pgrep -f "ieso-sensor --target" >/dev/null || break; sleep 0.5; done
-  pgrep -f "ieso-sensor --target" >/dev/null && pkill -KILL -f "ieso-sensor --target"
+  # SIGTERM: the sensor saves its flight-recorder checkpoint and flushes the spool. A root sensor (the default)
+  # needs sudo; sudo forwards the signal to the sensor it started.
+  kill -TERM $pids 2>/dev/null || sudo kill -TERM $pids 2>/dev/null
+  for _ in 1 2 3 4 5 6; do pgrep -f "ieso-sensor --target" >/dev/null || break; sleep 0.5; done
+  pgrep -f "ieso-sensor --target" >/dev/null && { pkill -KILL -f "ieso-sensor --target" 2>/dev/null ||
+    sudo pkill -KILL -f "ieso-sensor --target"; }
+  pgrep -x fs_usage >/dev/null && sudo pkill -x fs_usage   # only if a killed sensor left its fs_usage behind
   echo "    sensor stopped"
 else
   echo "    sensor not running"

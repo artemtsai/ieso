@@ -36,6 +36,11 @@ Internal admin API (backend network only; the ingress answers 403), for FR-18:
 | `PUT /v1/admin/directory` | Import people: `{"tenant": "tenant-demo", "users": [{"macos_user", "full_name", "corp_user", "department", "groups": [...]}]}`. The control plane computes the refs with the tenant key. |
 | `GET /v1/admin/directory/resolve?user_ref=&group_refs=` | Resolve refs to a person (for checks and tests) |
 
+**File accesses and behaviors (FR-19, FR-20).** `com.ieso.FileAccessObserved` (kind `file_access`, category `file`, shown in Grafana as *Data Protection*)
+and `com.ieso.BehaviorObserved` (kind `behavior`, category `behavior`, shown as *Behavior*) are detections like the others. They get a
+Detection line with identity, a green or blue Grafana marker, and a Detections row. The investigator skips them
+(`classify()` returns `None`), because they're observations, not app failures.
+
 **Who was affected (FR-18).**
 - **What the Mac sends:** detections carry `user_ref` and `group_refs`, tenant-keyed HMAC refs computed by the
   sensor's PII filter. No names leave the Mac.

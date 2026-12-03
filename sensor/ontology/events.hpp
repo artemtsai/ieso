@@ -21,6 +21,8 @@
  *  | ProcessHangDetected            | Incident | NeverDrop  | yes    |
  *  | ProcessCrashDetected           | Incident | NeverDrop  | yes    |
  *  | ResourceAnomalyDetected        | Incident | NeverDrop  | yes    |
+ *  | FileAccessObserved             | Incident | NeverDrop  | yes    |
+ *  | BehaviorObserved               | Incident | NeverDrop  | yes    |
  *  | DiagnosticEscalationRequested  | Control  | NeverDrop  | no     |
  *  | IncidentBundleReady            | Incident | NeverDrop  | yes    |
  *  | ProbeRequested                 | Control  | NeverDrop  | no     |
@@ -297,6 +299,39 @@ struct ResourceAnomalyDetected final : Event {
   SRESULT fields(Fields& out) const override;
 };
 
+/**
+ * @brief A process touched a watched file (FR-19): read, write, create, delete, rename or attribute change.
+ * @note Coalesced per (process, operation) by the File Watcher, and capped per minute, so a busy file cannot flood
+ *       the incident lane. The PII filter stamps the identity of the accessing process's owner (FR-18), not the
+ *       target app's.
+ */
+struct FileAccessObserved final : Event {
+  IESO_EVENT_TRAITS(FileAccessObserved, Incident, NeverDrop, true)
+  std::string path;          ///< Watched path (home paths redacted on egress).
+  std::string operation;     ///< "read", "write", "create", "delete", "rename" or "attrib".
+  std::string process;       ///< Accessing process name, or "unknown" without fs_usage (free text).
+  std::int64_t pid = 0;      ///< Accessing pid, 0 when unknown.
+  std::string source;        ///< "fs_usage" (attributed) or "kqueue" (change only).
+  std::int64_t coalesced = 1;  ///< Raw accesses this event stands for.
+  /// @copydoc Event::fields
+  SRESULT fields(Fields& out) const override;
+};
+
+/**
+ * @brief The app reported a behavior of the device it controls (FR-20), e.g. the demo robot turning left.
+ * @note Judged by the Behavior Detector from the app's own unified-log line (category "behavior",
+ *       "robot action: <name>"), never from a channel into the app. Capped per minute by the detector.
+ */
+struct BehaviorObserved final : Event {
+  IESO_EVENT_TRAITS(BehaviorObserved, Incident, NeverDrop, true)
+  std::string action;     ///< Validated action name, [a-z_]{1,32}, e.g. "turn_left".
+  std::string subsystem;  ///< os_log subsystem of the line.
+  std::string category;   ///< os_log category of the line ("behavior").
+  std::int64_t pid = 0;   ///< Emitting process.
+  /// @copydoc Event::fields
+  SRESULT fields(Fields& out) const override;
+};
+
 // ---------------- Diagnostics ----------------
 
 /// @brief Raise the app's log verbosity for a while (FR-11).
@@ -449,7 +484,7 @@ class CloudEventSanitized final : public Event {
 using AllEvents =
     TypeList<DeviceBootstrapped, CertificateAssigned, ConfigRefreshTriggered, ConfigurationUpdated, TargetLifecycle,
              TelemetrySnapshotCaptured, ResourceSampled, ResponsivenessProbed, LogRecordObserved, UserVisibleErrorObserved, ProcessHangDetected,
-             ProcessCrashDetected, ResourceAnomalyDetected, DiagnosticEscalationRequested, IncidentBundleReady,
+             ProcessCrashDetected, ResourceAnomalyDetected, FileAccessObserved, BehaviorObserved, DiagnosticEscalationRequested, IncidentBundleReady,
              ProbeRequested, ProbeResultReady, SpooledEvent, SpoolStorageUpdated, NetworkStatusChanged,
              TelemetryDelivered>;
 

@@ -2,7 +2,7 @@
   "uid": "ieso-endpoint",
   "title": "Ieso - endpoint timeline",
   "schemaVersion": 39,
-  "version": 4,
+  "version": 12,
   "time": {
     "from": "now-30m",
     "to": "now"
@@ -126,6 +126,32 @@
         "tagKeys": ""
       },
       {
+        "name": "Data Protection",
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "enable": true,
+        "iconColor": "green",
+        "expr": "{service_name=\"ieso-detections\", service_instance_id=~\"$endpoint\"} | event_type=\"com.ieso.Detection\" | category=\"file\" | json",
+        "titleFormat": "Data Protection",
+        "textFormat": "{{summary}} \u00b7 {{user}} ({{groups}})",
+        "tagKeys": ""
+      },
+      {
+        "name": "Behavior",
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "enable": true,
+        "iconColor": "blue",
+        "expr": "{service_name=\"ieso-detections\", service_instance_id=~\"$endpoint\"} | event_type=\"com.ieso.Detection\" | category=\"behavior\" | json",
+        "titleFormat": "Behavior",
+        "textFormat": "{{summary}} \u00b7 {{user}}",
+        "tagKeys": ""
+      },
+      {
         "name": "Bundle uploaded",
         "datasource": {
           "type": "loki",
@@ -151,7 +177,7 @@
       "gridPos": {
         "x": 0,
         "y": 0,
-        "w": 12,
+        "w": 24,
         "h": 8
       },
       "fieldConfig": {
@@ -173,102 +199,6 @@
       ]
     },
     {
-      "id": 2,
-      "type": "timeseries",
-      "title": "Resident memory",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 12,
-        "y": 0,
-        "w": 12,
-        "h": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "bytes"
-        },
-        "overrides": []
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "process_memory_rss_bytes{service_instance_id=~\"$endpoint\"}",
-          "legendFormat": "{{service_instance_id}}"
-        }
-      ]
-    },
-    {
-      "id": 3,
-      "type": "timeseries",
-      "title": "Threads",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 0,
-        "y": 8,
-        "w": 12,
-        "h": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short"
-        },
-        "overrides": []
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "process_threads{service_instance_id=~\"$endpoint\"}",
-          "legendFormat": "{{service_instance_id}}"
-        }
-      ]
-    },
-    {
-      "id": 4,
-      "type": "timeseries",
-      "title": "Open file descriptors",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 12,
-        "y": 8,
-        "w": 12,
-        "h": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short"
-        },
-        "overrides": []
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "process_open_fds{service_instance_id=~\"$endpoint\"}",
-          "legendFormat": "{{service_instance_id}}"
-        }
-      ]
-    },
-    {
       "id": 21,
       "type": "table",
       "title": "Detections (who was affected)",
@@ -276,10 +206,10 @@
         "type": "loki",
         "uid": "loki"
       },
-      "description": "One row per detection on this endpoint, with the person who was running the app (FR-18). The Mac sends only pseudonymous HMAC refs; the control plane resolves them from the directory. 'unknown user (ref \u2026)' means the ref isn't in the directory yet. Click a row's incident to open its evidence chain. Colors match the markers on the charts.",
+      "description": "One row per detection on this endpoint, with the person who was running the app (FR-18). The Mac sends only pseudonymous HMAC refs; the control plane resolves them from the directory. 'unknown user (ref \u2026)' means the ref isn't in the directory yet. Click a row's incident to open its evidence chain. Colors match the markers on the charts; green Data Protection rows are watched-file accesses (FR-19), blue Behavior rows robot actions (FR-20).",
       "gridPos": {
         "x": 0,
-        "y": 16,
+        "y": 8,
         "w": 24,
         "h": 10
       },
@@ -321,7 +251,8 @@
               "service_name": true,
               "service_instance_id": true,
               "event_type": true,
-              "groups_all": true
+              "groups_all": true,
+              "groups": true
             },
             "indexByName": {
               "Time": 0,
@@ -330,7 +261,6 @@
               "full_name": 3,
               "corp_user": 4,
               "department": 5,
-              "groups": 6,
               "summary": 7,
               "incident_id": 8
             },
@@ -410,6 +340,16 @@
                       "error": {
                         "color": "gray",
                         "index": 5
+                      },
+                      "file": {
+                        "color": "green",
+                        "index": 6,
+                        "text": "Data Protection"
+                      },
+                      "behavior": {
+                        "color": "blue",
+                        "index": 7,
+                        "text": "Behavior"
                       }
                     }
                   }
@@ -430,18 +370,6 @@
               {
                 "id": "custom.width",
                 "value": 130
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Groups"
-            },
-            "properties": [
-              {
-                "id": "custom.width",
-                "value": 210
               }
             ]
           },
@@ -538,10 +466,10 @@
         "type": "loki",
         "uid": "loki"
       },
-      "description": "One row per report, with the affected user (FR-18). Click an incident or root cause to open its evidence chain, or a reasoner to open the round-by-round reasoning trace. Pushed to Loki by the control plane when the report is stored. Colors match the incident markers on the charts: purple network/TLS, yellow permission, red crash/app bug, light blue hang/OS regression, dark orange resource, gray unknown.",
+      "description": "One row per report, with the affected user and department (FR-18). Click an incident or root cause to open its evidence chain, or a reasoner to open the round-by-round reasoning trace. Pushed to Loki by the control plane when the report is stored. Colors match the incident markers on the charts: purple network/TLS, yellow permission, red crash/app bug, light blue hang/OS regression, dark orange resource, gray unknown.",
       "gridPos": {
         "x": 0,
-        "y": 26,
+        "y": 18,
         "w": 24,
         "h": 12
       },
@@ -585,7 +513,8 @@
               "suggested_fix": true,
               "crash_text": true,
               "hang_text": true,
-              "groups_all": true
+              "groups_all": true,
+              "groups": true
             },
             "indexByName": {
               "Time": 0,
@@ -597,8 +526,7 @@
               "probes": 9,
               "rounds": 10,
               "user": 3,
-              "department": 4,
-              "groups": 5
+              "department": 4
             },
             "renameByName": {
               "incident_id": "Incident",
@@ -862,18 +790,6 @@
                 "value": 190
               }
             ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Groups"
-            },
-            "properties": [
-              {
-                "id": "custom.width",
-                "value": 230
-              }
-            ]
           }
         ]
       },
@@ -896,10 +812,10 @@
         "type": "loki",
         "uid": "loki"
       },
-      "description": "Root cause, reasoner and the evidence chain of each report, newest first.",
+      "description": "Root cause, reasoner and the evidence chain of each report, newest first. With an incident selected (a click in either table), the detection itself is shown too, so file accesses, behaviors and not-yet-investigated incidents always have details.",
       "gridPos": {
         "x": 0,
-        "y": 38,
+        "y": 30,
         "w": 24,
         "h": 13
       },
@@ -912,6 +828,15 @@
           },
           "queryType": "range",
           "expr": "{service_name=\"ieso-investigator\", service_instance_id=~\"$endpoint\"} | event_type=\"com.ieso.InvestigationReport\" | json | incident_id=~\"${incident}.*\" | line_format \"{{.root_cause}} (confidence {{.confidence}}) by {{.reasoner}} for incident {{.incident_id}}\\n{{.evidence_text}}{{ if .hang_text }}\\nHang stack:\\n{{.hang_text}}{{ end }}{{ if .crash_text }}\\nCrash dump:\\n{{.crash_text}}{{ end }}\\nFix: {{.suggested_fix}}\""
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "queryType": "range",
+          "expr": "{service_name=\"ieso-detections\", service_instance_id=~\"$endpoint\"} | event_type=\"com.ieso.Detection\" | json | incident_id=\"${incident}\" | line_format \"Detection \u00b7 {{ if eq .category \\\"file\\\" }}Data Protection{{ else if eq .category \\\"behavior\\\" }}Behavior{{ else }}{{.category}}{{ end }} \u00b7 {{.summary}}\\nWho: {{.user}}{{ if .full_name }} ({{.full_name}}{{ if .department }}, {{.department}}{{ end }}){{ end }}{{ if .groups }} \u00b7 groups: {{.groups}}{{ end }} \u00b7 {{.time}}\\n{{ if or (eq .category \\\"file\\\") (eq .category \\\"behavior\\\") }}Not investigated: file accesses and behaviors are observations, not app failures.{{ else }}Investigation: the report appears here when it is stored (pending, capped, or not run if it never does).{{ end }}\""
         }
       ],
       "options": {
@@ -933,7 +858,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 51,
+        "y": 43,
         "w": 24,
         "h": 8
       },
@@ -963,7 +888,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 59,
+        "y": 51,
         "w": 24,
         "h": 10
       },
@@ -990,7 +915,7 @@
       "collapsed": true,
       "gridPos": {
         "x": 0,
-        "y": 69,
+        "y": 61,
         "w": 24,
         "h": 1
       },
@@ -1006,7 +931,7 @@
           "description": "Per round: Claude's thinking summary (the API returns a summary, never the raw chain of thought), the hypotheses it returned, what the policy layer approved or rejected, and the probe results that fed the next round. Opened from a Reasoner cell in the reports table; Esc returns to the dashboard.",
           "gridPos": {
             "x": 0,
-            "y": 70,
+            "y": 62,
             "w": 24,
             "h": 22
           },

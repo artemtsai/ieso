@@ -34,11 +34,13 @@ INCIDENT_TYPES = {
     "com.ieso.UserVisibleErrorObserved": "user_visible_error",
     "com.ieso.IncidentBundleReady": "bundle",
     "com.ieso.ProbeResultReady": "probe_result",
+    "com.ieso.FileAccessObserved": "file_access",  # FR-19: a process touched a watched file
+    "com.ieso.BehaviorObserved": "behavior",       # FR-20: the app reported a device behavior (robot turn)
 }
 
 
 # Detections shown in Grafana with the user and group (FR-18); bundles and probe results are not detections.
-DETECTION_KINDS = {"hang", "crash", "resource", "user_visible_error"}
+DETECTION_KINDS = {"hang", "crash", "resource", "user_visible_error", "file_access", "behavior"}
 IDENTITY_FIELDS = ("user_ref", "group_refs")
 # Well-known macOS groups, pre-resolved for every tenant so local memberships show by name without an import.
 WELL_KNOWN_GROUPS = ["staff", "admin", "everyone", "localaccounts", "wheel", "_developer", "_lpadmin", "_lpoperator",
@@ -96,6 +98,10 @@ PERMISSION_WORDS = re.compile(r"permission|denied|not permitted", re.IGNORECASE)
 
 def detection_category(kind: str, data: dict) -> str:
     """Marker category (and color) in Grafana: crash, hang, resource, network, permission or error."""
+    if kind == "file_access":
+        return "file"
+    if kind == "behavior":
+        return "behavior"
     if kind != "user_visible_error":
         return kind
     text = f"{data.get('window_title', '')} {data.get('dialog_text', '')}"
@@ -112,6 +118,14 @@ def detection_summary(kind: str, data: dict) -> str:
         return f"main thread unresponsive {data.get('duration_ms', 0)} ms"
     if kind == "resource":
         return f"{data.get('metric', '')} {data.get('value', '')}".strip()
+    if kind == "behavior":
+        return "robot: " + str(data.get("action", "unknown")).replace("_", " ")
+    if kind == "file_access":
+        who = data.get("process") or "unknown"
+        who = "an unknown process" if who == "unknown" else who  # kqueue-only: the change is known, not who
+        pid = f" (pid {data['pid']})" if int(data.get("pid") or 0) > 0 else ""
+        times = f", x{data['coalesced']}" if int(data.get("coalesced") or 1) > 1 else ""
+        return f"{data.get('operation', 'access')} by {who}{pid}{times}: {data.get('path', '')}"
     return " | ".join(x for x in (data.get("window_title"), data.get("dialog_text")) if x) or "error dialog"
 
 

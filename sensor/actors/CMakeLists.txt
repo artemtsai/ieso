@@ -3,6 +3,7 @@
 #        Include as "<actor>/<actor>.hpp"; this directory is the public include root.
 add_library(ieso_actors STATIC
   anomaly/anomaly.cpp
+  behavior_detector/behavior_detector.cpp
   cloud_client/cloud_client.cpp
   diagnostics/diagnostics.cpp
   outbox/outbox.cpp
@@ -14,6 +15,7 @@ target_link_libraries(ieso_actors PUBLIC ieso_core CURL::libcurl)
 
 if(APPLE)
   add_library(ieso_actors_macos STATIC
+    file_watcher/file_watcher.cpp
     log_collector/log_collector.cpp
     process_watcher/process_watcher.cpp
     resource_sampler/resource_sampler.cpp

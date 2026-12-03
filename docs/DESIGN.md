@@ -45,6 +45,8 @@ We propose an out-of-process macOS sensor plus a cloud investigator that diagnos
 | Root | `log collect`/`log config`, spindump, `fs_usage`, `profiles`, system crash reports | LaunchDaemon via MDM |
 | Full Disk Access + entitlements | Endpoint Security (`eslogger` or ES client), TCC.db | MDM PPPC profile grants FDA and Accessibility silently; system extension pre-approved by MDM |
 
+**The demo sensor runs as root by default** (`scripts/demo_up.sh`, with sudo; `--no-root` opts out), as the production LaunchDaemon would. Root enables watched-file reads with the exact process (FR-19) and real log-level escalation. Under sudo, the sensor watches the invoking user's crash reports and scrubs that user's name too.
+
 The enterprise reality matters: the end user never clicks "Allow". MDM pre-approves every permission, so the sensor keeps working on endpoints we cannot touch.
 
 ## 3. Core design principles
@@ -86,7 +88,7 @@ Read it top down. The sensor observes the app only through macOS telemetry. All 
 
 ## 5. Functional requirements
 
-FR-1 to FR-10 keep the original intent, with mechanisms made concrete. FR-11 to FR-18 are new and answer the "logs are only somewhat helpful" and "customer not accessible" parts of the prompt.
+FR-1 to FR-10 keep the original intent, with mechanisms made concrete. FR-11 to FR-20 are new and answer the "logs are only somewhat helpful" and "customer not accessible" parts of the prompt.
 
 | ID | Requirement | Description | Area |
 | --- | --- | --- | --- |
@@ -108,6 +110,8 @@ FR-1 to FR-10 keep the original intent, with mechanisms made concrete. FR-11 to 
 | FR-16 | AI investigator | An LLM-driven loop reads the bundle and the fleet diff, forms ranked hypotheses, chooses probes to separate them, and stops at a root-cause report with its evidence chain and a confidence level. | Diagnosis loop (new) |
 | FR-17 | Incident index | Every incident is searchable by endpoint, app version, symptom class, crash signature and root cause. | Diagnosis loop (new) |
 | FR-18 | Who was affected | Every detection in Grafana shows the macOS account that ran the app, its groups, and the person's corporate identity and department. The Mac sends only pseudonymous, tenant-keyed HMAC refs; the control plane resolves them from a directory. Identity never reaches the investigator or the LLM (§9.6, §11). | Diagnosis loop (new) |
+| FR-19 | Watched-file access | Any process touching a policy-listed file (read, write, create, delete, rename, permission change) is a detection naming the process and its owner. kqueue sees changes without privilege; reads and the exact process need root (`fs_usage`). Coalesced and capped (§9.8). | Diagnosis loop (new) |
+| FR-20 | Device behavior | Actions the app reports for the device it controls (the demo robot's turns) become detections, judged from the app's own unified-log lines, not from a channel into the app (§9.9). | Diagnosis loop (new) |
 
 ## 6. Non-functional requirements
 
@@ -144,6 +148,8 @@ Every event carries `id` (UUIDv7), `endpoint_id`, `ts`, `class` and `egress` fla
 | `ProcessHangDetected` | Anomaly | Incident / never drop | Yes | AX probe latency, duration, sample ref |
 | `ProcessCrashDetected` | Anomaly | Incident / never drop | Yes | Exception, termination reason, module+offset signature |
 | `ResourceAnomalyDetected` | Anomaly | Incident / never drop | Yes | Metric, value, baseline, trend |
+| `FileAccessObserved` | Anomaly | Incident / never drop | Yes | Watched path (redacted), operation, process, pid, source (`fs_usage` or `kqueue`), coalesced count |
+| `BehaviorObserved` | Anomaly | Incident / never drop | Yes | Action (`[a-z_]{1,32}`), subsystem, category, pid |
 | `DiagnosticEscalationRequested` | Diagnostics | Control / never drop | No | Reason, verbosity level, duration |
 | `IncidentBundleReady` | Diagnostics | Incident / never drop | Yes | Bundle hash, frozen rings, deep capture, baseline diff |
 | `ProbeRequested` | Investigation | Control / never drop | No | Probe ID, signed request, budget |
@@ -160,7 +166,7 @@ The main changes from the first draft: the new event types for user-visible erro
 
 ## 8. Actor responsibility matrix
 
-Eleven actors, each with one job. Collectors only observe, the Anomaly actor only judges, the Diagnostics actor only captures, and only the PII filter can produce egress events.
+Thirteen actors, each with one job. Collectors only observe, the Anomaly actor only judges, the Diagnostics actor only captures, and only the PII filter can produce egress events.
 
 | Actor | Single responsibility | Subscribes to | Emits |
 | --- | --- | --- | --- |
@@ -170,7 +176,9 @@ Eleven actors, each with one job. Collectors only observe, the Anomaly actor onl
 | Resource Sampler | Poll libproc and system state on a timer; feed the flight recorder | `ConfigurationUpdated`, `TargetLifecycle` | `TelemetrySnapshotCaptured` |
 | Log Collector | Run a filtered `log stream` for the app and selected Apple subsystems | `ConfigurationUpdated` | `LogRecordObserved` |
 | UI Observer | AX responsiveness probe; AXObserver for error dialogs | `TargetLifecycle` | probe latencies, `UserVisibleErrorObserved` |
+| File Watcher | Watch policy-listed files: kqueue vnode changes, plus `fs_usage` reads and process names when root; coalesce and cap | policy file | `FileAccessObserved` |
 | Anomaly Detection | Judge hangs, crash loops and resource anomalies against thresholds and baseline | snapshots, lifecycle, logs, UI events | `ProcessHangDetected`, `ResourceAnomalyDetected`, `DiagnosticEscalationRequested` |
+| Behavior Detector | Judge the app's behavior log lines (category `behavior`, `robot action: <name>`); cap per minute | `LogRecordObserved` | `BehaviorObserved` |
 | Diagnostics | Freeze rings, raise log verbosity, take budgeted deep captures, compute baseline diff, run allowlisted probes | anomaly events, `ProbeRequested` | `IncidentBundleReady`, `ProbeResultReady` |
 | PII Filter | Redact egress-eligible events and wrap them in CloudEvents | egress-eligible types only | `CloudEventSanitized` |
 | Cloud Client | TLS 1.3 + mTLS egress; ack tracking | `CloudEventSanitized` | `SpooledEvent`, `TelemetryDelivered`, `NetworkStatusChanged` |
@@ -261,6 +269,38 @@ group_refs = HMAC-SHA256(tenant_key, tenant_id + "|group|" + group)[:32 hex], ..
 - If a replayed event fails again it is re-spooled in place, not duplicated.
 - Events past their class TTL are purged, so a laptop offline for a week does not flood the backend.
 
+### 9.8 Watched-file access (FR-19)
+
+A policy lists files to protect. In the demo, the Robot window's "Data Protection" group writes it to
+`~/Library/Application Support/ieso/file-watch.json`, standing in for a policy pushed by the control plane (FR-7). The
+File Watcher polls it every second, so a new choice applies without a restart.
+
+| Source | Sees | Needs |
+| --- | --- | --- |
+| kqueue `EVFILT_VNODE` on each file (`O_EVTONLY`) | write, permission change, rename, delete, instantly; re-armed when a deleted file reappears | nothing |
+| `fs_usage -w -f filesys` | also reads, and the exact process | root |
+
+- **Attribution.** `fs_usage` names the *thread* (`name.<thread id>`). The watcher maps it to the pid at once, while
+  the process is alive (`PROC_PIDTHREADID64INFO`), and the PII filter stamps that process owner's identity (FR-18).
+  A process that has already exited keeps its name but gets no owner, and a change only kqueue saw is "an unknown
+  process". Neither is guessed.
+- **Merging.** A kqueue change that an attributed `fs_usage` line explains within 1.5 s is dropped, so the
+  attributed version wins.
+- **Coalescing and cap.** Repeats of the same process and operation are coalesced over 2 s, and at most 30
+  detections are posted per minute, with drops counted. A busy file can't flood the incident lane.
+- **Observer effect.** `fs_usage` is system-wide and costs CPU, so it runs only while a file is watched. Only lines
+  naming a watched path are kept; nothing else of the system's file activity is stored or logged.
+
+### 9.9 Device behavior from the app's own log (FR-20)
+
+The Robot window's Turn Left / Turn Right buttons log `robot action: turn_left` (subsystem `com.ieso.demoapp`, category
+`behavior`). The Log Collector already streams the app's logs as `LogRecordObserved`, unchanged. A separate Behavior
+Detector recognizes behavior lines and posts `BehaviorObserved`, at most 60 per minute. Collectors keep only
+observing, and detectors judge.
+
+Action names are validated (`[a-z_]{1,32}`) because they reach Grafana. App log records are routine telemetry, so
+under heavy load they can be sampled and a behavior could be missed; at demo volume they aren't.
+
 ## 10. Remote investigation and the AI investigator
 
 When the customer cannot answer questions, the endpoint does. The investigator turns every "can you check...?" we would have asked the customer into a safe, signed probe.
@@ -318,7 +358,7 @@ The backend separates three data shapes: time series, logs, and incident bundles
 | Investigator | Fleet diff + AI loop | Python worker | Queue-driven workers, per-tenant rate limits |
 | UI | Health timelines, incident view, root-cause reports | Grafana + a small incident page | Same |
 
-**Grafana views:** per-endpoint timeline (CPU/RSS/threads with crash, hang and dialog markers whose tooltips show who was affected, logs below); a Detections table with the user, corporate identity, department and groups of every detection; fleet view (incidents by crash signature and app version); investigation view (hypotheses, probes run, evidence).
+**Grafana views:** per-endpoint timeline (target-app CPU with crash, hang, dialog, file and behavior markers; memory, threads and open files stay in Prometheus whose tooltips show who was affected, logs below); a Detections table with the user, corporate identity and department of every detection (groups in the marker tooltips); fleet view (incidents by crash signature and app version); investigation view (hypotheses, probes run, evidence).
 
 **Identity resolution (FR-18).** Admins import plaintext people records (`macos_user`, `full_name`, `corp_user`, `department`, `groups`) with `PUT /v1/admin/directory`; the control plane computes their refs with the tenant key, so admins never handle hashes. Well-known macOS groups (`staff`, `admin`, `everyone`…) resolve without an import. For each newly accepted detection (crash, hang, resource anomaly, error dialog) the control plane resolves the refs and pushes one `com.ieso.Detection` line to Loki, labeled with the certificate-bound endpoint and a category (crash, hang, resource, network, permission, error). Grafana's markers and Detections table read those lines; investigation report lines carry the same user, department and groups. Retried deliveries add no second line, unknown refs show as `unknown user (ref …)`, and the directory is kept apart from the fleet inventory, so identity never enters `/v1/admin/fleet` or the investigator's context.
 

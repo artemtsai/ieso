@@ -28,9 +28,11 @@ detected, the report line and the Grafana links.
 - **Detected:** as `rss_growth` after about 20–30 s, from the RSS slope in the flight recorder.
 - **Report:** usually `app_bug` with moderate confidence (about 0.45–0.65). Without a heap capture there's no proof
   of *where* the memory goes, and the report says so.
-- **Grafana:** a dark-orange resource marker, and the memory chart climbing to about 500–600 MiB.
+- **Grafana:** a dark-orange resource marker and a `rss_growth` Detections row. The dashboard shows only the CPU
+  chart; to see memory climbing to about 500–600 MiB, use Explore → Prometheus:
+  `process_memory_rss_bytes{service_instance_id="ep-demo"}`.
 
-- **Who was affected (FR-18):** the marker tooltip and the new row in the **Detections** table show your macOS
+- **Who was affected (FR-18):** the marker tooltip and the row in the **Detections** table show your macOS
   account, its groups and the demo department (Engineering). The Mac sent only HMAC refs; the control plane
   resolved them from the directory that `demo_up.sh` filled.
 

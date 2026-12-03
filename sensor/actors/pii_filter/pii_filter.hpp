@@ -105,6 +105,14 @@ class PiiFilter final : public Actor {
   /// @brief Handler: sanitize and post. @param[in] ev Source event. @return Result of post or sanitize.
   SRESULT on_event(const Event& ev);
 
+  /**
+   * @brief Resolves @p pid's owner into refs.
+   * @param[in] pid Process. @param[out] user User ref. @param[out] groups Comma-separated group refs.
+   * @param[out] names Raw account name, for scrubbing only.
+   * @return SRESULT::Ok, or the identity source's failure (NotFound when the process exited).
+   */
+  SRESULT refs_for(std::int64_t pid, std::string& user, std::string& groups, std::vector<std::string>& names);
+
   /// @brief Appends user_ref/group_refs to @p fields when @p ev should carry them. @param[in] ev Event. @param[in,out] fields Fields. @return Ok.
   SRESULT stamp(const Event& ev, Fields& fields) const;
 
@@ -117,6 +125,9 @@ class PiiFilter final : public Actor {
   std::string user_ref_;                    ///< Current target owner's ref (actor thread only).
   std::string group_refs_;                  ///< Comma-separated group refs (actor thread only).
   std::vector<std::string> owner_names_;    ///< Owner's account name, scrubbed from every string; never posted.
+  std::string accessor_user_ref_;           ///< FR-19: owner of the pid in the current FileAccessObserved.
+  std::string accessor_group_refs_;         ///< Its group refs.
+  std::vector<std::string> accessor_names_; ///< Its account name, scrubbed like owner_names_; never posted.
 };
 
 }  // namespace ieso

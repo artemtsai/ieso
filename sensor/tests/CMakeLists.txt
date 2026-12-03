@@ -10,6 +10,7 @@ add_executable(ieso_tests
   bounded_queue_test.cpp
   bus_test.cpp
   capture_budget_test.cpp
+  file_watch_test.cpp
   flow_control_test.cpp
   hmac_identity_test.cpp
   ips_parser_test.cpp
@@ -25,6 +26,7 @@ add_executable(ieso_tests
   uuid_test.cpp
   # portable actors
   anomaly_test.cpp
+  behavior_detector_test.cpp
   cloud_client_test.cpp
   diagnostics_test.cpp
   outbox_test.cpp
@@ -40,6 +42,7 @@ if(APPLE)
     proc_info_test.cpp
     subprocess_test.cpp
     # macOS actors
+    file_watcher_test.cpp
     log_collector_test.cpp
     probe_verifier_test.cpp
     process_watcher_test.cpp

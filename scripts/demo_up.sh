@@ -4,6 +4,11 @@
 #
 #   scripts/demo_up.sh            # then click DemoApp's fault buttons, or: scripts/demo_fault.sh <fault>
 #   scripts/demo_up.sh --no-app   # same, without opening DemoApp at the end (for scripted runs)
+#   scripts/demo_up.sh --no-root  # run the sensor as you: no sudo, but watched files report changes only,
+#                                 # without reads or process names (fs_usage needs root)
+#
+# By default the sensor runs as root (sudo asks for your password once), like the production LaunchDaemon. That
+# enables watched-file reads with the exact process (FR-19) and real log-level escalation.
 #
 # Safe to run again: each step skips what's already done. Stop everything with scripts/demo_down.sh.
 # Env: IESO_PROBES_PER_ENDPOINT_HOUR (default 20) raises the control plane's hourly probe limit for rehearsals.
@@ -18,7 +23,11 @@ DATA="/tmp/ieso-demo"
 COMPOSE=(docker compose -f "$ROOT/backend/docker-compose.yml" --profile netdemo --profile tools --profile watch)
 EP="ep-demo"
 OPEN_APP=1
-[ "${1:-}" = "--no-app" ] && OPEN_APP=0
+AS_ROOT=1
+for a in "$@"; do
+  case "$a" in --no-app) OPEN_APP=0 ;; --no-root) AS_ROOT=0 ;; *) echo "unknown option: $a"; exit 2 ;; esac
+done
+POLICY="$HOME/Library/Application Support/ieso/file-watch.json"   # written by DemoApp's "Watched file" group
 
 step() { printf '\033[1m==> %s\033[0m\n' "$1"; }
 die() { printf '\033[31merror:\033[0m %s\n' "$1"; exit 1; }
@@ -46,6 +55,12 @@ echo "    DemoApp: $APP"
 [ -f "$CERTS/endpoint.p12" ] && [ -f "$CERTS/probe-signing.pub.pem" ] && [ -f "$CERTS/identity-hmac.key" ] \
   || "$ROOT/backend/certs/gen_certs.sh" "$EP" >/dev/null || die "certificate generation failed"
 echo "    certificates: $CERTS"
+if [ $AS_ROOT -eq 1 ]; then
+  echo "    the sensor runs as root (watched-file reads with the process, FR-19): sudo may ask for your password"
+  sudo -v || die "sudo failed (or run without root: scripts/demo_up.sh --no-root)"
+elif [ -n "$(find "$DATA" -user root -print -quit 2>/dev/null)" ]; then
+  die "$DATA holds files from a root run; remove them first: sudo rm -rf $DATA"
+fi
 echo "    reminder: the app running this script needs Accessibility (System Settings > Privacy & Security >"
 echo "    Accessibility) for hang and dialog detection."
 
@@ -77,17 +92,19 @@ echo "    $(id -un) registered in the directory (department Engineering): detect
 # ---- 4. sensor, in the background
 step "Sensor"
 mkdir -p "$DATA"
-nohup "$SENSOR" --target DemoApp --data-dir "$DATA" --log-level info --endpoint-id "$EP" --tls-dir "$CERTS" \
+RUN=()
+[ $AS_ROOT -eq 1 ] && RUN=(sudo -n env HOME="$HOME")   # sudo adds SUDO_USER/SUDO_UID: the sensor uses your crash reports
+nohup ${RUN[@]+"${RUN[@]}"} "$SENSOR" --target DemoApp --data-dir "$DATA" --log-level info --endpoint-id "$EP" --tls-dir "$CERTS" \
   --backend https://localhost:4318 --control-plane https://localhost:8443 \
   --probe-key "$CERTS/probe-signing.pub.pem" --app-backend https://app-backend:9443/health \
   --demo-proxy http://localhost:8889 --app-backend-direct localhost:9443 \
-  --identity-key "$CERTS/identity-hmac.key" >"$DATA/sensor.log" 2>&1 &
+  --identity-key "$CERTS/identity-hmac.key" --file-watch-policy "$POLICY" >"$DATA/sensor.log" 2>&1 &
 echo $! >"$DATA/sensor.pid"
 for _ in $(seq 1 30); do grep -q "backend reachable: online" "$DATA/sensor.log" 2>/dev/null && break; sleep 1; done
 if ! grep -q "backend reachable: online" "$DATA/sensor.log"; then
   tail -20 "$DATA/sensor.log"; die "the sensor did not come online (log: $DATA/sensor.log)"
 fi
-echo "    online over TLS 1.3 + mTLS (pid $(cat "$DATA/sensor.pid"), log: $DATA/sensor.log)"
+echo "    online over TLS 1.3 + mTLS as $([ $AS_ROOT -eq 1 ] && echo root || echo you) (pid $(cat "$DATA/sensor.pid"), log: $DATA/sensor.log)"
 
 # ---- 5. DemoApp, ready to click
 # Launched with the demo-network arguments, so its "Network failure" button goes through the CorpGuard proxy (the
@@ -112,6 +129,7 @@ cat <<EOF
                   (set: live Claude; not set: the offline rule reasoner)
     Break the app: click a button in the DemoApp window, or
                    scripts/demo_fault.sh crash | hang | leak | network | permission
+    Watch a file:  DemoApp's "Watched file" group, or scripts/demo_fault.sh file [PATH]
     Sensor log:    tail -f $DATA/sensor.log
     Stop:          scripts/demo_down.sh
 EOF

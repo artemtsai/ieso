@@ -34,7 +34,7 @@ detected, the report line and the Grafana links.
 - **Report:** `tls_interception` at about 0.85, with the fix (bypass the backend in TLS inspection).
 - **Grafana:** a purple network marker. The reasoning trace shows the probe results and Claude's thinking summary.
 
-- **Who was affected (FR-18):** the marker tooltip and the new row in the **Detections** table show your macOS
+- **Who was affected (FR-18):** the marker tooltip and the row in the **Detections** table show your macOS
   account, its groups and the demo department (Engineering). The Mac sent only HMAC refs; the control plane
   resolved them from the directory that `demo_up.sh` filled.
 

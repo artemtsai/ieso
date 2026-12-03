@@ -21,12 +21,14 @@ so it survives the app's crash.
                   compiled into `ieso_core`. Include as "ontology/events.hpp".
   - `platform/macos/` OS helpers only: libproc, subprocess, CoreFoundation RAII, diagnostics platform (sample, log config).
   - `actors/`     every actor, one flat folder each (`<name>/<name>.hpp` + `<name>.cpp`, include as "<name>/<name>.hpp"):
-                  anomaly, cloud_client, diagnostics, outbox, pii_filter, spooler (portable); process_watcher, resource_sampler,
-                  log_collector, ui_observer (macOS: libproc, kqueue, FSEvents/.ips, `log stream`, AX probe + AXObserver).
+                  anomaly, behavior_detector, cloud_client, diagnostics, outbox, pii_filter, spooler (portable); file_watcher,
+                  process_watcher, resource_sampler, log_collector, ui_observer (macOS: libproc, kqueue, FSEvents/.ips,
+                  `log stream`, `fs_usage`, AX probe + AXObserver).
   - `host/`       ieso-sensor host process: builds the runtime, wires all actors, signal handling, `--selftest`.
   - `tests/`      every sensor test, flat (+ `test_util.hpp`, `fixtures/`): `ieso_tests` (portable core + actors),
                   `ieso_macos_tests` (macOS helpers + actors).
-- `demo-app/`     small macOS app with fault switches: hang, crash, leak, network block, permission denial.
+- `demo-app/`     small macOS app (window "Robot") with fault switches: hang, crash, leak, network block, permission
+                  denial; a "Data Protection" group (watched file, FR-19) and a "Behavior" group (robot turns, FR-20).
 - `backend/`      docker-compose: OTel Collector (mTLS), nginx mTLS ingress, FastAPI control plane, S3 store
                   (SeaweedFS; MinIO images are no longer published), Prometheus, Loki, Grafana. Local PKI: `backend/certs/gen_certs.sh`.
 - `investigator/` Python (`ieso_investigator`): fleet differential diagnosis + hypothesis/probe loop. Reasoners share one
@@ -45,6 +47,9 @@ so it survives the app's crash.
   A secret key, not the tenant ID as a salt (names are guessable). Only the control plane resolves refs, from its
   directory, and writes the `com.ieso.Detection` lines Grafana shows. Identity never enters the fleet view, the
   investigator's context or the LLM.
+- Watched files (FR-19) and behaviors (FR-20) are detections, not investigated. File watching is policy-driven,
+  coalesced and capped (30/min); raw `fs_usage` output is never kept or logged, and it runs only while a file is
+  watched (root only). Behaviors come only from the app's own log lines, judged by the Behavior Detector (60/min).
 - Spool: at-least-once with stable event IDs, backend dedupe, priority drain, backoff + jitter, TTL purge.
 - Tiered flight recorder: 5 s @100 ms, 10 min @1 s, 24 h of 1-min aggregates; the 10 min and 24 h tiers are
   mandatorily persisted (crash-safe checkpoint at most every 60 s, restored on start; NFR-11).
@@ -67,7 +72,7 @@ so it survives the app's crash.
 ## Skills (`.claude/skills/`)
 - `/build-test` after any change and before reporting done; `/add-actor` for a new sensor actor; `/add-event` for a
   new event type; `/add-probe` for a new remote probe; `macos-collector` (auto) for macOS collector code;
-  `/run-demo` and `/stop-demo` (user-invoked) to start and stop the live demo; `/cause-crash|hang|leak|network|permission`
+  `/run-demo` and `/stop-demo` (user-invoked) to start and stop the live demo; `/cause-crash|hang|leak|network|permission|file|behavior`
   (user-invoked) to break DemoApp on cue (`scripts/demo_fault.sh`). Keep them in sync when commands or rules change.
 
 ## C++ coding rules (mandatory)

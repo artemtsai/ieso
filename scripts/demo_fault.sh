@@ -2,6 +2,8 @@
 # Breaks DemoApp on purpose while the demo runs, and follows the incident to its investigation report.
 #
 #   scripts/demo_fault.sh <crash|hang|leak|network|permission> [--no-report]
+#   scripts/demo_fault.sh file [PATH]   # FR-19: watch PATH (default ~/Documents/ieso-watched.txt), then touch it
+#   scripts/demo_fault.sh turn-left | turn-right   # FR-20: a robot action, seen in the app's log
 #
 # Needs a running sensor and backend (/run-demo). The script never starts or stops them.
 # 1. Launches DemoApp with the fault switch (any running DemoApp is closed first).
@@ -22,7 +24,7 @@ WAIT_REPORT=1
 [ "${2:-}" = "--no-report" ] && WAIT_REPORT=0
 
 usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
-case "$FAULT" in crash|hang|leak|network|permission) ;; *) usage ;; esac
+case "$FAULT" in crash|hang|leak|network|permission|file|turn-left|turn-right) ;; *) usage ;; esac
 
 pgrep -f "ieso-sensor --target DemoApp" >/dev/null || { echo "No sensor is running. Start the demo first (/run-demo)."; exit 2; }
 [ -f "$CERTS/endpoint.p12" ] || { echo "No endpoint certificate in $CERTS (run backend/certs/gen_certs.sh ep-demo)."; exit 2; }
@@ -30,6 +32,49 @@ pgrep -f "ieso-sensor --target DemoApp" >/dev/null || { echo "No sensor is runni
 
 cp_api() { curl -s --max-time 10 --cacert "$CERTS/ca.pem" --cert-type P12 --cert "$CERTS/endpoint.p12:ieso" "https://localhost:8443$1"; }
 cp_api /healthz | grep -q '"ok"' || { echo "Control plane is not reachable on https://localhost:8443 (is the backend up?)."; exit 2; }
+
+# ---- FR-20: robot behavior. Not investigated, so no report wait.
+if [ "$FAULT" = turn-left ] || [ "$FAULT" = turn-right ]; then
+  ids() { cp_api "/v1/incidents?endpoint=$EP&kind=behavior&limit=200" | python3 -c 'import json,sys; [print(i["id"]) for i in json.load(sys.stdin)]'; }
+  KNOWN="$(mktemp -t ieso-fault)"; trap 'rm -f "$KNOWN"' EXIT
+  ids >"$KNOWN"
+  pkill -x DemoApp 2>/dev/null; sleep 1
+  open -n "$APP" --args --fault "$FAULT" --after 3
+  echo "Robot launched: '$FAULT' in 3 s ($(date +%T))"
+  END=$((SECONDS + 30)); NEW=""
+  while [ $SECONDS -lt $END ]; do NEW="$(ids | grep -v -F -f "$KNOWN" | head -1)"; [ -n "$NEW" ] && break; sleep 2; done
+  [ -n "$NEW" ] || { echo "No behavior detection within 30 s (is the sensor running? check its log for 'behavior:')."; exit 1; }
+  echo "Detected: behavior $NEW: robot ${FAULT/-/ }"
+  echo "Grafana: http://localhost:3000/d/ieso-endpoint/ieso-endpoint-timeline?orgId=1&from=now-15m&to=now&var-endpoint=$EP"
+  exit 0
+fi
+
+# ---- FR-19: watched-file accesses. Not investigated (observations, not app failures), so no report wait.
+if [ "$FAULT" = file ]; then
+  TARGET="${2:-$HOME/Documents/ieso-watched.txt}"
+  [ -e "$TARGET" ] || printf 'Ieso watched file (demo)\n' >"$TARGET"
+  TARGET="$(cd "$(dirname "$TARGET")" && pwd -P)/$(basename "$TARGET")"
+  count() { cp_api "/v1/incidents?endpoint=$EP&kind=file_access&limit=200" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))'; }
+  BEFORE="$(count)"
+  pkill -x DemoApp 2>/dev/null; sleep 1
+  open -n "$APP" --args --watch-file "$TARGET"   # DemoApp writes the watch policy; the sensor re-reads it within 1 s
+  echo "Watching $TARGET ($(date +%T)); touching it from other processes:"
+  sleep 4
+  cat "$TARGET" >/dev/null;            echo "  cat      (read)";   sleep 3
+  echo "touched $(date)" >>"$TARGET";  echo "  shell    (write)";  sleep 3
+  chmod g+r "$TARGET";                 echo "  chmod    (attrib)"; sleep 3
+  END=$((SECONDS + 30)); NOW="$BEFORE"
+  while [ $SECONDS -lt $END ]; do NOW="$(count)"; [ $((NOW - BEFORE)) -ge 3 ] && break; sleep 2; done
+  echo "Detected $((NOW - BEFORE)) file access(es):"
+  cp_api "/v1/incidents?endpoint=$EP&kind=file_access&limit=$((NOW - BEFORE))" | python3 -c '
+import json, sys
+for i in reversed(json.load(sys.stdin)):
+    d = i["data"]; pid = " (pid %s)" % d["pid"] if int(d.get("pid") or 0) > 0 else ""
+    print("  %-7s by %s%s [%s]" % (d.get("operation"), d.get("process"), pid, d.get("source")))'
+  [ $((NOW - BEFORE)) -ge 1 ] || { echo "None. Is the sensor running with --file-watch-policy (scripts/demo_up.sh)?"; exit 1; }
+  echo "Grafana: http://localhost:3000/d/ieso-endpoint/ieso-endpoint-timeline?orgId=1&from=now-15m&to=now&var-endpoint=$EP"
+  exit 0
+fi
 
 # kind (control-plane index) and an optional dialog-text match for each fault
 EXTRA=()

@@ -41,12 +41,16 @@ Optional: set `IESO_PROBES_PER_ENDPOINT_HOUR=60` before `up` to raise the hourly
 default is 20, and any plain `up` without the variable resets it.
 
 ## 2. Sensor (its own terminal; Ctrl-C stops it)
+Run it as root (`sudo env HOME="$HOME" …`) for watched-file reads and process names (FR-19). As the user it still
+works, but watched files report changes only. `scripts/demo_up.sh` does this for you; it asks for your password
+once, and `--no-root` opts out.
 ```sh
 C=backend/certs/out
-./build/debug/sensor/host/ieso-sensor --target DemoApp --data-dir /tmp/ieso-demo --log-level info \
+sudo env HOME="$HOME" ./build/debug/sensor/host/ieso-sensor --target DemoApp --data-dir /tmp/ieso-demo --log-level info \
   --endpoint-id ep-demo --tls-dir $C --backend https://localhost:4318 --control-plane https://localhost:8443 \
   --probe-key $C/probe-signing.pub.pem --app-backend https://app-backend:9443/health \
-  --demo-proxy http://localhost:8889 --app-backend-direct localhost:9443 --identity-key $C/identity-hmac.key
+  --demo-proxy http://localhost:8889 --app-backend-direct localhost:9443 --identity-key $C/identity-hmac.key \
+  --file-watch-policy "$HOME/Library/Application Support/ieso/file-watch.json"
 ```
 Wait for `backend reachable: online`, `collector TLSv1.3 / control plane TLSv1.3` and `identity stamping on`.
 Without `--identity-key` the sensor sends no user or group refs, and detections show `no identity`.
@@ -71,10 +75,13 @@ The network fault needs all three extra arguments. Without them the app calls an
   - **Metric charts:** colored incident markers. Purple is network, yellow is permission, red is crash, light blue is
     hang, dark orange is resource.
   - **Marker tooltips:** what happened, plus who was affected: account, groups, department (FR-18).
-  - **Detections table:** one row per detection with user, full name, corporate user, department and groups.
+  - **Detections table:** one row per detection with user, full name, corporate user and department (groups show
+    in the marker tooltips).
+    Green *Data Protection* rows are watched-file accesses (FR-19, `/cause-file`) and blue *Behavior* rows are robot actions (FR-20,
+    `/cause-behavior`), both from the Robot window's *Data Protection* and *Behavior* groups.
     `unknown user (ref …)` means the account isn't in the directory.
   - **Investigation reports table:**
-    - root cause and confidence colors, plus the same User, Department and Groups;
+    - root cause and confidence colors, plus the same User and Department;
     - click an **Incident** or **Root cause** for its evidence chain;
     - click a **Reasoner** for the round-by-round trace with Claude's thinking summaries.
   - **Incidents and sanitized events:** what left the Mac. No user names, home paths or IP addresses; identity

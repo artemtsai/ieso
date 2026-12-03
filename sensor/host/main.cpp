@@ -12,6 +12,7 @@
 #include <signal.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -36,12 +37,14 @@
 #include "ieso/core/uuid.hpp"
 
 #include "anomaly/anomaly.hpp"
+#include "behavior_detector/behavior_detector.hpp"
 #include "cloud_client/cloud_client.hpp"
 #include "diagnostics/diagnostics.hpp"
 #include "outbox/outbox.hpp"
 #include "pii_filter/pii_filter.hpp"
 #include "spooler/spooler.hpp"
 #if IESO_HAVE_MACOS
+#include "file_watcher/file_watcher.hpp"
 #include "log_collector/log_collector.hpp"
 #include "ieso/macos/ecdsa_probe_verifier.hpp"
 #include "ieso/macos/macos_identity_source.hpp"
@@ -221,6 +224,7 @@ struct Args {
   std::string demo_proxy;           ///< Stands in for the system HTTPS proxy in the demo.
   std::string app_backend_direct;   ///< "host:port" for the probe's direct (no-proxy) path.
   std::string identity_key;         ///< FR-18 tenant identity key file; empty = no user/group refs (fails closed).
+  std::string file_watch_policy;    ///< FR-19 watched-file policy (`{"paths": [...]}`); empty = no file watching.
 };
 
 /**
@@ -261,6 +265,8 @@ ieso::SRESULT parse_args(int argc, char** argv, Args& out) {
       out.app_backend_direct = argv[++i];
     } else if (a == "--identity-key" && has_value) {
       out.identity_key = argv[++i];
+    } else if (a == "--file-watch-policy" && has_value) {
+      out.file_watch_policy = argv[++i];
     } else if (a == "--log-level" && has_value) {
       const std::string l = argv[++i];
       const std::array<std::pair<const char*, ieso::trace::Level>, 6> names = {{{"fatal", ieso::trace::Level::Fatal},
@@ -300,6 +306,28 @@ ieso::SRESULT own_account_names(std::vector<std::string>& out) {
   passwd* res = nullptr;
   if (getpwuid_r(getuid(), &pw, buf.data(), buf.size(), &res) == 0 && res != nullptr && res->pw_name != nullptr) {
     out.emplace_back(res->pw_name);
+  }
+  if (const char* invoker = std::getenv("SUDO_USER")) {  // run as root via sudo: scrub the real user's name too
+    if (invoker[0] != '\0' && std::find(out.begin(), out.end(), invoker) == out.end()) out.emplace_back(invoker);
+  }
+  return ieso::SRESULT::Ok;
+}
+
+/**
+ * @brief Home directory of the user who ran sudo (empty when not under sudo).
+ * @param[out] out Home path.
+ * @return SRESULT::Ok.
+ * @note Running as root, $HOME may be /var/root; crash reports land in the invoking user's ~/Library/Logs.
+ */
+ieso::SRESULT invoking_user_home(std::filesystem::path& out) {
+  out.clear();
+  const char* invoker = std::getenv("SUDO_USER");
+  if (geteuid() != 0 || invoker == nullptr || invoker[0] == '\0') return ieso::SRESULT::Ok;
+  std::array<char, 16 * 1024> buf{};
+  passwd pw{};
+  passwd* res = nullptr;
+  if (getpwnam_r(invoker, &pw, buf.data(), buf.size(), &res) == 0 && res != nullptr && res->pw_dir != nullptr) {
+    out = res->pw_dir;
   }
   return ieso::SRESULT::Ok;
 }
@@ -391,6 +419,14 @@ ieso::SRESULT run_agent(const Args& args) {
   auto platform = std::make_shared<macos::MacosDiagnosticsPlatform>(args.data_dir / "tmp", probe_cfg);
   macos::WatcherOptions wopts;
   wopts.target_name = args.target;
+  std::filesystem::path invoker_home;
+  HS_RETURN_IF_FAILED(invoking_user_home(invoker_home));
+  if (!invoker_home.empty()) {  // root via sudo: watch the real user's crash reports, not /var/root's
+    wopts.report_dirs = {invoker_home / "Library/Logs/DiagnosticReports", "/Library/Logs/DiagnosticReports"};
+  }
+  HS_TRACE_INFO(kComponent, "running as {}", geteuid() == 0 ? "root (log escalation, fs_usage available)" : "the user");
+  macos::FileWatcherOptions fopts;
+  fopts.policy_file = args.file_watch_policy;
 
   IdentityStamping identity;  // FR-18: pseudonymous user/group refs on detections, only with a tenant key
   if (!args.identity_key.empty()) {
@@ -428,10 +464,12 @@ ieso::SRESULT run_agent(const Args& args) {
   HS_RETURN_IF_FAILED(runtime.add(std::make_shared<SpoolerActor>(bus, factory, clock, std::move(spool))));
   HS_RETURN_IF_FAILED(runtime.add(std::make_shared<DiagnosticsActor>(bus, factory, clock, platform, dopts)));
   HS_RETURN_IF_FAILED(runtime.add(std::make_shared<AnomalyActor>(bus, factory, clock)));
+  HS_RETURN_IF_FAILED(runtime.add(std::make_shared<BehaviorDetectorActor>(bus, factory, clock)));  // FR-20
   HS_RETURN_IF_FAILED(runtime.add(std::make_shared<macos::ProcessWatcherActor>(bus, factory, clock, wopts)));
   HS_RETURN_IF_FAILED(runtime.add(std::make_shared<macos::ResourceSamplerActor>(bus, factory, clock)));
   HS_RETURN_IF_FAILED(runtime.add(std::make_shared<macos::LogCollectorActor>(bus, factory, args.target)));
   HS_RETURN_IF_FAILED(runtime.add(std::make_shared<macos::UiObserverActor>(bus, factory)));
+  HS_RETURN_IF_FAILED(runtime.add(std::make_shared<macos::FileWatcherActor>(bus, factory, clock, fopts)));
   HS_RETURN_IF_FAILED(runtime.start());
   if (args.backend.empty()) HS_RETURN_IF_FAILED(set_network(bus, factory, true));  // the file outbox is always reachable
   HS_TRACE_INFO(kComponent, "ieso-sensor running: target='{}' endpoint={} data='{}' (Ctrl-C to stop)", args.target,
@@ -463,7 +501,8 @@ int main(int argc, char** argv) {
         "                     [--backend https://localhost:4318 --tls-dir backend/certs/out --endpoint-id ep-demo\n"
         "                      --control-plane https://localhost:8443 --collector-health https://localhost:13133/]\n"
         "                     [--probe-key backend/certs/out/probe-signing.pub.pem --app-backend URL --demo-proxy URL\n"
-        "                      --app-backend-direct host:port] [--identity-key backend/certs/out/identity-hmac.key]\n",
+        "                      --app-backend-direct host:port] [--identity-key backend/certs/out/identity-hmac.key]\n"
+        "                     [--file-watch-policy ~/Library/Application\\ Support/ieso/file-watch.json]\n",
         stderr);
     return 2;
   }
@@ -476,6 +515,9 @@ int main(int argc, char** argv) {
     } else {
       HS_TRACE_INFO(kComponent, "identity stamping: off (no --identity-key)");
     }
+    HS_TRACE_INFO(kComponent, "file watching (FR-19): {}", geteuid() == 0
+                                                               ? "changes via kqueue + reads and process via fs_usage (root)"
+                                                               : "changes via kqueue only (run as root for reads and process names)");
     return HS_SUCCEEDED(selftest()) ? 0 : 1;
   }
 #if IESO_HAVE_MACOS

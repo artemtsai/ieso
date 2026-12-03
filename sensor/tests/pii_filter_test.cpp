@@ -289,3 +289,60 @@ TEST(PiiFilterIdentity, OwnerNameScrubbedEverywhere) {
   EXPECT_EQ(env->data_json.find("jsmith"), std::string::npos);
   EXPECT_NE(env->data_json.find("-Users-<user>-Workspace"), std::string::npos);
 }
+
+namespace {
+/// @brief Identity source with two accounts: pid 42 is jsmith (the app), pid 77 is mallory (another process).
+class TwoUsers final : public IIdentitySource {
+ public:
+  /// @copydoc IIdentitySource::resolve
+  SRESULT resolve(std::int64_t pid, ProcessIdentity& out) override {
+    if (pid == 42) {
+      out.user = "jsmith";
+      out.groups = {"staff"};
+      return SRESULT::Ok;
+    }
+    if (pid == 77) {
+      out.user = "mallory";
+      out.groups = {"staff", "admin"};
+      return SRESULT::Ok;
+    }
+    return SRESULT::NotFound;
+  }
+};
+}  // namespace
+
+/// FR-19: a file access carries the accessor's identity, not the target app owner's; unknown pids carry none.
+TEST(PiiFilterIdentity, FileAccessStampedWithAccessor) {
+  Rig rig;
+  PiiFilter f(rig.bus, rig.factory, Redactor("salt"), stamping(std::make_shared<TwoUsers>()));
+  ASSERT_EQ(f.observe(*lifecycle(rig.factory, "launch", 42)), SRESULT::Ok);  // DemoApp runs as jsmith
+
+  std::shared_ptr<FileAccessObserved> access;
+  ASSERT_EQ(rig.factory.make<FileAccessObserved>(access), SRESULT::Ok);
+  access->path = "/Users/mallory/Documents/budget.xlsx";
+  access->operation = "read";
+  access->process = "cat";
+  access->pid = 77;
+  ASSERT_EQ(f.observe(*access), SRESULT::Ok);
+  std::shared_ptr<CloudEventSanitized> env;
+  ASSERT_EQ(f.sanitize(*access, env), SRESULT::Ok);
+  IdentityStamping s = stamping(nullptr);
+  std::string mallory, jsmith;
+  ASSERT_EQ(user_ref(s.key, "mallory", mallory), SRESULT::Ok);
+  ASSERT_EQ(user_ref(s.key, "jsmith", jsmith), SRESULT::Ok);
+  EXPECT_NE(env->data_json.find(mallory), std::string::npos);
+  EXPECT_EQ(env->data_json.find(jsmith), std::string::npos);
+  EXPECT_EQ(env->data_json.find("mallory"), std::string::npos);  // name scrubbed from the path too
+  EXPECT_NE(env->data_json.find("/Users/<user>/Documents/budget.xlsx"), std::string::npos);
+
+  access->pid = 0;  // kqueue-only access: no process, so no identity (never the app owner's)
+  ASSERT_EQ(f.observe(*access), SRESULT::Ok);
+  ASSERT_EQ(f.sanitize(*access, env), SRESULT::Ok);
+  EXPECT_EQ(env->data_json.find("user_ref"), std::string::npos);
+
+  // Other incidents still carry the app owner's identity.
+  std::shared_ptr<ProcessHangDetected> hang;
+  ASSERT_EQ(rig.factory.make<ProcessHangDetected>(hang), SRESULT::Ok);
+  ASSERT_EQ(f.sanitize(*hang, env), SRESULT::Ok);
+  EXPECT_NE(env->data_json.find(jsmith), std::string::npos);
+}
