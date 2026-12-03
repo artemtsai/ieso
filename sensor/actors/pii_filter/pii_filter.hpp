@@ -4,6 +4,9 @@
  * @details Subscribes to exactly the egress-eligible types in AllEvents (compile-time selection).
  *          Every string field is redacted; free-text fields are also truncated.
  *          The envelope keeps the source event id, so retries dedupe at the backend.
+ *          FR-18: with an identity key, the filter resolves who runs the target (on each launch) and stamps
+ *          pseudonymous `user_ref` / `group_refs` (tenant-keyed HMACs) on every incident envelope. Raw names
+ *          never leave this actor; without a key no identity fields are added at all (fails closed).
  */
 #pragma once
 
@@ -11,15 +14,23 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "ieso/core/actor.hpp"
 #include "ieso/core/event_factory.hpp"
+#include "ieso/core/identity_source.hpp"
 #include "ontology/events.hpp"
 #include "ieso/core/redactor.hpp"
 
 namespace ieso {
 
 static_assert(!CloudEventSanitized::kEgress, "the filter must never see its own output");
+
+/// @brief Optional identity stamping (FR-18): both a source and a non-empty key enable it.
+struct IdentityStamping {
+  std::shared_ptr<IIdentitySource> source;  ///< Resolves the target's owner; null = off.
+  IdentityKey key;                          ///< Tenant key; empty key = off.
+};
 
 /**
  * @brief PII Filter actor.
@@ -32,8 +43,9 @@ class PiiFilter final : public Actor {
    * @param[in] bus Bus to post envelopes to; must outlive the actor.
    * @param[in] factory Event factory; must outlive the actor.
    * @param[in] redactor Redaction rules (holds the IP salt).
+   * @param[in] identity Identity stamping; default (empty) disables it.
    */
-  PiiFilter(EventBus& bus, EventFactory& factory, Redactor redactor);
+  PiiFilter(EventBus& bus, EventFactory& factory, Redactor redactor, IdentityStamping identity = {});
 
   /// @copydoc Actor::on_start
   SRESULT on_start(ActorContext& ctx) override;
@@ -47,6 +59,22 @@ class PiiFilter final : public Actor {
    * @retval SRESULT::OutOfMemory     Pool exhausted.
    */
   SRESULT sanitize(const Event& ev, std::shared_ptr<CloudEventSanitized>& out) const;
+
+  /**
+   * @brief Updates the identity state from @p ev (a TargetLifecycle launch re-resolves the owner).
+   * @param[in] ev Any egress event; only TargetLifecycle launches change state.
+   * @return SRESULT::Ok (a failed lookup clears the refs and is traced, it never blocks egress).
+   * @note Called by the handler before sanitize(); public for tests. The refs are kept after the target
+   *       exits, because its crash report arrives later and must still carry the identity.
+   */
+  SRESULT observe(const Event& ev);
+
+  /**
+   * @brief Whether identity stamping is configured.
+   * @param[out] out True when a source and key are set.
+   * @return SRESULT::Ok.
+   */
+  SRESULT identity_enabled(bool& out) const;
 
   /**
    * @brief Number of envelopes posted so far.
@@ -77,11 +105,18 @@ class PiiFilter final : public Actor {
   /// @brief Handler: sanitize and post. @param[in] ev Source event. @return Result of post or sanitize.
   SRESULT on_event(const Event& ev);
 
+  /// @brief Appends user_ref/group_refs to @p fields when @p ev should carry them. @param[in] ev Event. @param[in,out] fields Fields. @return Ok.
+  SRESULT stamp(const Event& ev, Fields& fields) const;
+
   EventBus& bus_;                           ///< Egress bus.
   EventFactory& factory_;                   ///< Envelope allocation.
   const Redactor redactor_;                 ///< Rules.
   std::string source_;                      ///< CloudEvents source URI.
   std::atomic<std::uint64_t> sanitized_{0};  ///< Posted envelopes.
+  IdentityStamping identity_;               ///< FR-18 configuration.
+  std::string user_ref_;                    ///< Current target owner's ref (actor thread only).
+  std::string group_refs_;                  ///< Comma-separated group refs (actor thread only).
+  std::vector<std::string> owner_names_;    ///< Owner's account name, scrubbed from every string; never posted.
 };
 
 }  // namespace ieso

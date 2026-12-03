@@ -30,6 +30,10 @@ detected, the report line and the Grafana links.
   of *where* the memory goes, and the report says so.
 - **Grafana:** a dark-orange resource marker, and the memory chart climbing to about 500–600 MiB.
 
+- **Who was affected (FR-18):** the marker tooltip and the new row in the **Detections** table show your macOS
+  account, its groups and the demo department (Engineering). The Mac sent only HMAC refs; the control plane
+  resolved them from the directory that `demo_up.sh` filled.
+
 ## Notes
 - **Timing:** takes the longest of the five, up to about 2 minutes including the report.
 - **Cost:** with the watcher running, each run is one live Claude investigation, within the watcher's cap of 20 per

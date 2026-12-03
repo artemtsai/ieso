@@ -11,6 +11,7 @@ add_executable(ieso_tests
   bus_test.cpp
   capture_budget_test.cpp
   flow_control_test.cpp
+  hmac_identity_test.cpp
   ips_parser_test.cpp
   json_reader_test.cpp
   json_test.cpp

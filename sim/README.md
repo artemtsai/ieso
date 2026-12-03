@@ -14,3 +14,7 @@ docker compose -f backend/docker-compose.yml run --rm sim            # import in
 python3 -m ieso_sim --out /tmp/fleet.json                           # or just write the JSON
 cd sim && python3 -m pytest -q
 ```
+
+Simulated incidents are imported straight into the incident index (`/v1/admin/import`). They feed the fleet diff
+only. They carry no FR-18 identity refs and produce no `com.ieso.Detection` lines, so Grafana's markers and
+Detections table show only real endpoints.

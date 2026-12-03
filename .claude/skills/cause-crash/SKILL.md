@@ -33,6 +33,10 @@ detected, the report line and the Grafana links.
 - **Report:** `app_bug` at about 0.90 when there's a crash dump.
 - **Grafana:** a red crash marker, and the crash dump in the evidence chain.
 
+- **Who was affected (FR-18):** the marker tooltip and the new row in the **Detections** table show your macOS
+  account, its groups and the demo department (Engineering). The Mac sent only HMAC refs; the control plane
+  resolved them from the directory that `demo_up.sh` filled.
+
 ## Notes
 - **Limit:** don't crash it more than a handful of times before the presentation, or macOS starts throttling reports.
   The throttle eases over the day.

@@ -5,6 +5,10 @@
 #include <gtest/gtest.h>
 #include <unistd.h>
 
+#include <grp.h>
+#include <pwd.h>
+
+#include "ieso/macos/macos_identity_source.hpp"
 #include "ieso/macos/proc_info.hpp"
 
 using namespace ieso;
@@ -46,4 +50,26 @@ TEST(ProcInfo, HostFacts) {
   EXPECT_GT(free_bytes, 0u);
   std::string id, ver;
   EXPECT_EQ(bundle_info("/usr/bin/true", id, ver), SRESULT::NotFound);
+}
+
+/// The identity source resolves this test process to the current account, primary group first (FR-18).
+TEST(MacosIdentitySource, Self) {
+  MacosIdentitySource src;
+  ProcessIdentity who;
+  ASSERT_EQ(src.resolve(getpid(), who), SRESULT::Ok);
+  EXPECT_EQ(who.uid, static_cast<std::int64_t>(getuid()));
+  const passwd* pw = getpwuid(getuid());
+  ASSERT_NE(pw, nullptr);
+  EXPECT_EQ(who.user, pw->pw_name);
+  ASSERT_FALSE(who.groups.empty());
+  const group* gr = getgrgid(pw->pw_gid);
+  if (gr != nullptr) EXPECT_EQ(who.groups.front(), gr->gr_name);
+  EXPECT_LE(who.groups.size(), kMaxIdentityGroups);
+}
+
+/// A pid that does not exist is NotFound.
+TEST(MacosIdentitySource, MissingPid) {
+  MacosIdentitySource src;
+  ProcessIdentity who;
+  EXPECT_EQ(src.resolve(999999, who), SRESULT::NotFound);
 }

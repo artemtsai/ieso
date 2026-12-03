@@ -2,7 +2,7 @@
   "uid": "ieso-endpoint",
   "title": "Ieso - endpoint timeline",
   "schemaVersion": 39,
-  "version": 1,
+  "version": 4,
   "time": {
     "from": "now-30m",
     "to": "now"
@@ -55,9 +55,10 @@
         },
         "enable": true,
         "iconColor": "red",
-        "expr": "{service_instance_id=~\"$endpoint\"} | event_type=\"com.ieso.ProcessCrashDetected\" | json signature=\"data.signature\"",
+        "expr": "{service_name=\"ieso-detections\", service_instance_id=~\"$endpoint\"} | event_type=\"com.ieso.Detection\" | category=\"crash\" | json",
         "titleFormat": "Crash",
-        "textFormat": "{{signature}}"
+        "textFormat": "{{summary}} \u00b7 {{user}} ({{groups}}) \u00b7 {{department}}",
+        "tagKeys": ""
       },
       {
         "name": "Hang",
@@ -67,9 +68,10 @@
         },
         "enable": true,
         "iconColor": "light-blue",
-        "expr": "{service_instance_id=~\"$endpoint\"} | event_type=\"com.ieso.ProcessHangDetected\" | json duration_ms=\"data.duration_ms\"",
+        "expr": "{service_name=\"ieso-detections\", service_instance_id=~\"$endpoint\"} | event_type=\"com.ieso.Detection\" | category=\"hang\" | json",
         "titleFormat": "Hang",
-        "textFormat": "main thread unresponsive {{duration_ms}} ms"
+        "textFormat": "{{summary}} \u00b7 {{user}} ({{groups}}) \u00b7 {{department}}",
+        "tagKeys": ""
       },
       {
         "name": "Resource anomaly",
@@ -79,9 +81,10 @@
         },
         "enable": true,
         "iconColor": "dark-orange",
-        "expr": "{service_instance_id=~\"$endpoint\"} | event_type=\"com.ieso.ResourceAnomalyDetected\" | json metric=\"data.metric\"",
+        "expr": "{service_name=\"ieso-detections\", service_instance_id=~\"$endpoint\"} | event_type=\"com.ieso.Detection\" | category=\"resource\" | json",
         "titleFormat": "Resource anomaly",
-        "textFormat": "{{metric}}"
+        "textFormat": "{{summary}} \u00b7 {{user}} ({{groups}}) \u00b7 {{department}}",
+        "tagKeys": ""
       },
       {
         "name": "Network error",
@@ -91,9 +94,10 @@
         },
         "enable": true,
         "iconColor": "purple",
-        "expr": "{service_instance_id=~\"$endpoint\"} | event_type=\"com.ieso.UserVisibleErrorObserved\" |~ \"(?i)reach server|network|certificate|tls|ssl|connection|offline|timed out\" !~ \"(?i)permission|denied|not permitted\" | json dialog=\"data.dialog_text\"",
+        "expr": "{service_name=\"ieso-detections\", service_instance_id=~\"$endpoint\"} | event_type=\"com.ieso.Detection\" | category=\"network\" | json",
         "titleFormat": "Network error",
-        "textFormat": "{{dialog}}"
+        "textFormat": "{{summary}} \u00b7 {{user}} ({{groups}}) \u00b7 {{department}}",
+        "tagKeys": ""
       },
       {
         "name": "Permission denied",
@@ -103,9 +107,10 @@
         },
         "enable": true,
         "iconColor": "semi-dark-yellow",
-        "expr": "{service_instance_id=~\"$endpoint\"} | event_type=\"com.ieso.UserVisibleErrorObserved\" |~ \"(?i)permission|denied|not permitted\" | json dialog=\"data.dialog_text\"",
+        "expr": "{service_name=\"ieso-detections\", service_instance_id=~\"$endpoint\"} | event_type=\"com.ieso.Detection\" | category=\"permission\" | json",
         "titleFormat": "Permission denied",
-        "textFormat": "{{dialog}}"
+        "textFormat": "{{summary}} \u00b7 {{user}} ({{groups}}) \u00b7 {{department}}",
+        "tagKeys": ""
       },
       {
         "name": "Other error dialog",
@@ -115,9 +120,10 @@
         },
         "enable": true,
         "iconColor": "gray",
-        "expr": "{service_instance_id=~\"$endpoint\"} | event_type=\"com.ieso.UserVisibleErrorObserved\" !~ \"(?i)reach server|network|certificate|tls|ssl|connection|offline|timed out\" !~ \"(?i)permission|denied|not permitted\" | json dialog=\"data.dialog_text\"",
+        "expr": "{service_name=\"ieso-detections\", service_instance_id=~\"$endpoint\"} | event_type=\"com.ieso.Detection\" | category=\"error\" | json",
         "titleFormat": "Other error dialog",
-        "textFormat": "{{dialog}}"
+        "textFormat": "{{summary}} \u00b7 {{user}} ({{groups}}) \u00b7 {{department}}",
+        "tagKeys": ""
       },
       {
         "name": "Bundle uploaded",
@@ -263,6 +269,268 @@
       ]
     },
     {
+      "id": 21,
+      "type": "table",
+      "title": "Detections (who was affected)",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "description": "One row per detection on this endpoint, with the person who was running the app (FR-18). The Mac sends only pseudonymous HMAC refs; the control plane resolves them from the directory. 'unknown user (ref \u2026)' means the ref isn't in the directory yet. Click a row's incident to open its evidence chain. Colors match the markers on the charts.",
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 24,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "{service_name=\"ieso-detections\", service_instance_id=~\"$endpoint\"} | event_type=\"com.ieso.Detection\"",
+          "queryType": "range"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "extractFields",
+          "options": {
+            "source": "Line",
+            "format": "json",
+            "replace": false,
+            "keepTime": false
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "labels": true,
+              "Line": true,
+              "tsNs": true,
+              "id": true,
+              "endpoint": true,
+              "type": true,
+              "kind": true,
+              "time": true,
+              "resolved": true,
+              "detected_level": true,
+              "service_name": true,
+              "service_instance_id": true,
+              "event_type": true,
+              "groups_all": true
+            },
+            "indexByName": {
+              "Time": 0,
+              "category": 1,
+              "user": 2,
+              "full_name": 3,
+              "corp_user": 4,
+              "department": 5,
+              "groups": 6,
+              "summary": 7,
+              "incident_id": 8
+            },
+            "renameByName": {
+              "category": "Detection",
+              "user": "User",
+              "full_name": "Full name",
+              "corp_user": "Corporate user",
+              "department": "Department",
+              "groups": "Groups",
+              "summary": "What happened",
+              "incident_id": "Incident"
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Time"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 170
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Detection"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "crash": {
+                        "color": "red",
+                        "index": 0
+                      },
+                      "hang": {
+                        "color": "light-blue",
+                        "index": 1
+                      },
+                      "resource": {
+                        "color": "dark-orange",
+                        "index": 2
+                      },
+                      "network": {
+                        "color": "purple",
+                        "index": 3
+                      },
+                      "permission": {
+                        "color": "yellow",
+                        "index": 4
+                      },
+                      "error": {
+                        "color": "gray",
+                        "index": 5
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.width",
+                "value": 110
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "User"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 130
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Groups"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 210
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "What happened"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "auto"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Incident"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Open evidence chain for ${__data.fields.Incident}",
+                    "targetBlank": false,
+                    "url": "/d/ieso-endpoint/ieso-endpoint-timeline?orgId=1&${__url_time_range}&${endpoint:queryparam}&var-incident=${__data.fields.Incident}&viewPanel=panel-8"
+                  }
+                ]
+              },
+              {
+                "id": "custom.width",
+                "value": 290
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Full name"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 150
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Corporate user"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 230
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Department"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 130
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "sortBy": [
+          {
+            "displayName": "Time",
+            "desc": true
+          }
+        ]
+      }
+    },
+    {
       "id": 7,
       "type": "table",
       "title": "Investigation reports (remote, no customer involved)",
@@ -270,10 +538,10 @@
         "type": "loki",
         "uid": "loki"
       },
-      "description": "One row per report. Click an incident or root cause to open its evidence chain, or a reasoner to open the round-by-round reasoning trace. Pushed to Loki by the control plane when the report is stored. Colors match the incident markers on the charts: purple network/TLS, yellow permission, red crash/app bug, light blue hang/OS regression, dark orange resource, gray unknown.",
+      "description": "One row per report, with the affected user (FR-18). Click an incident or root cause to open its evidence chain, or a reasoner to open the round-by-round reasoning trace. Pushed to Loki by the control plane when the report is stored. Colors match the incident markers on the charts: purple network/TLS, yellow permission, red crash/app bug, light blue hang/OS regression, dark orange resource, gray unknown.",
       "gridPos": {
         "x": 0,
-        "y": 16,
+        "y": 26,
         "w": 24,
         "h": 12
       },
@@ -316,17 +584,21 @@
               "event_type": true,
               "suggested_fix": true,
               "crash_text": true,
-              "hang_text": true
+              "hang_text": true,
+              "groups_all": true
             },
             "indexByName": {
               "Time": 0,
               "incident_id": 1,
               "root_cause": 2,
-              "confidence": 3,
-              "reasoner": 4,
-              "fleet": 5,
-              "probes": 6,
-              "rounds": 7
+              "confidence": 6,
+              "reasoner": 7,
+              "fleet": 8,
+              "probes": 9,
+              "rounds": 10,
+              "user": 3,
+              "department": 4,
+              "groups": 5
             },
             "renameByName": {
               "incident_id": "Incident",
@@ -335,7 +607,10 @@
               "reasoner": "Reasoner",
               "fleet": "Fleet impact",
               "probes": "Signed probes",
-              "rounds": "Rounds"
+              "rounds": "Rounds",
+              "user": "User",
+              "department": "Department",
+              "groups": "Groups"
             }
           }
         }
@@ -587,6 +862,18 @@
                 "value": 190
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Groups"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 230
+              }
+            ]
           }
         ]
       },
@@ -612,7 +899,7 @@
       "description": "Root cause, reasoner and the evidence chain of each report, newest first.",
       "gridPos": {
         "x": 0,
-        "y": 28,
+        "y": 38,
         "w": 24,
         "h": 13
       },
@@ -646,7 +933,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 41,
+        "y": 51,
         "w": 24,
         "h": 8
       },
@@ -676,7 +963,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 49,
+        "y": 59,
         "w": 24,
         "h": 10
       },
@@ -703,7 +990,7 @@
       "collapsed": true,
       "gridPos": {
         "x": 0,
-        "y": 59,
+        "y": 69,
         "w": 24,
         "h": 1
       },
@@ -719,7 +1006,7 @@
           "description": "Per round: Claude's thinking summary (the API returns a summary, never the raw chain of thought), the hypotheses it returned, what the policy layer approved or rejected, and the probe results that fed the next round. Opened from a Reasoner cell in the reports table; Esc returns to the dashboard.",
           "gridPos": {
             "x": 0,
-            "y": 60,
+            "y": 70,
             "w": 24,
             "h": 22
           },

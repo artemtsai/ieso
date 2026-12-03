@@ -3,15 +3,20 @@
 Sits behind the nginx mTLS ingress, which verifies the endpoint certificate and forwards its CN/O as
 X-Client-CN / X-Client-Org. Identity always comes from the certificate, never from the payload (DESIGN.md §11).
 Delivery from the sensor is at-least-once; the index dedupes by CloudEvent id (FR-8).
+FR-18: detections carry pseudonymous user/group refs (tenant-keyed HMACs). Only this service holds the key and the
+directory, resolves the refs, and writes the resolved detection lines Grafana shows. Identity never enters the fleet
+view or anything the investigator (and so the LLM) reads.
 """
 
 from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import io
 import json
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -30,6 +35,84 @@ INCIDENT_TYPES = {
     "com.ieso.IncidentBundleReady": "bundle",
     "com.ieso.ProbeResultReady": "probe_result",
 }
+
+
+# Detections shown in Grafana with the user and group (FR-18); bundles and probe results are not detections.
+DETECTION_KINDS = {"hang", "crash", "resource", "user_visible_error"}
+IDENTITY_FIELDS = ("user_ref", "group_refs")
+# Well-known macOS groups, pre-resolved for every tenant so local memberships show by name without an import.
+WELL_KNOWN_GROUPS = ["staff", "admin", "everyone", "localaccounts", "wheel", "_developer", "_lpadmin", "_lpoperator",
+                     "_appserverusr", "_appserveradm", "_analyticsusers", "com.apple.access_ssh",
+                     "com.apple.access_screensharing", "com.apple.sharepoint.group.1", "access_bpf"]
+REF_CHARS = 32
+GROUPS_SHOWN = 4  # Grafana shows the primary group and the meaningful ones; the full list stays in groups_all
+
+
+def short_groups(groups: list[str]) -> str:
+    """Display form: primary group first, then non-system groups (macOS service groups `_x` and `com.apple.*` are
+    skipped), at most GROUPS_SHOWN, then '+N more'."""
+    if not groups:
+        return ""
+    shown = [groups[0]] + [g for g in groups[1:] if not g.startswith("_") and not g.startswith("com.apple.")
+                           and g not in ("everyone", "localaccounts")]
+    extra = len(groups) - len(shown[:GROUPS_SHOWN])
+    return ", ".join(shown[:GROUPS_SHOWN]) + (f" +{extra} more" if extra > 0 else "")
+
+
+def identity_ref(key: bytes, tenant: str, label: str, value: str) -> str:
+    """Same as the sensor's user_ref()/group_ref(): HMAC-SHA256(key, tenant|label|value), 32 hex chars."""
+    if label == "user":
+        value = value.lower()
+    return hmac.new(key, f"{tenant}|{label}|{value}".encode(), hashlib.sha256).hexdigest()[:REF_CHARS]
+
+
+def load_identity_keys(path: str) -> dict[str, bytes]:
+    """Reads an identity key file (tenant= / key=<hex>) into {tenant: key}; empty when absent or malformed."""
+    if not path or not os.path.exists(path):
+        return {}
+    fields: dict[str, str] = {}
+    for line in open(path, encoding="utf-8").read().splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            k, v = line.split("=", 1)
+            fields[k.strip()] = v.strip()
+    try:
+        return {fields["tenant"]: bytes.fromhex(fields["key"])} if fields.get("tenant") and fields.get("key") else {}
+    except ValueError:
+        return {}
+
+
+def _event_ns(iso: str) -> int:
+    """Event time in ns (the marker sits where the detection happened, even if it was delivered late)."""
+    try:
+        return int(datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp() * 1e9)
+    except ValueError:
+        return time.time_ns()
+
+
+NETWORK_WORDS = re.compile(r"reach server|network|certificate|tls|ssl|connection|offline|timed out", re.IGNORECASE)
+PERMISSION_WORDS = re.compile(r"permission|denied|not permitted", re.IGNORECASE)
+
+
+def detection_category(kind: str, data: dict) -> str:
+    """Marker category (and color) in Grafana: crash, hang, resource, network, permission or error."""
+    if kind != "user_visible_error":
+        return kind
+    text = f"{data.get('window_title', '')} {data.get('dialog_text', '')}"
+    if PERMISSION_WORDS.search(text):
+        return "permission"
+    return "network" if NETWORK_WORDS.search(text) else "error"
+
+
+def detection_summary(kind: str, data: dict) -> str:
+    """One-line description of a detection, as the Grafana markers show it."""
+    if kind == "crash":
+        return data.get("signature") or f"{data.get('exception_type', '')} {data.get('signal', '')}".strip()
+    if kind == "hang":
+        return f"main thread unresponsive {data.get('duration_ms', 0)} ms"
+    if kind == "resource":
+        return f"{data.get('metric', '')} {data.get('value', '')}".strip()
+    return " | ".join(x for x in (data.get("window_title"), data.get("dialog_text")) if x) or "error dialog"
 
 
 # Probe allowlist (FR-14, NFR-10): IDs only, never commands. Mirrored in the sensor's compiled-in allowlist.
@@ -135,7 +218,11 @@ def report_line(report: dict) -> dict:
             "summary": report.get("summary", ""), "suggested_fix": report.get("suggested_fix", ""),
             "fleet": fleet, "probes": probes, "rounds": len(report.get("rounds", [])),
             "evidence_text": "\n".join(f"{i}. {e}" for i, e in enumerate(evidence, 1)),
-            "crash_text": report.get("crash_text") or "", "hang_text": report.get("hang_text") or ""}
+            "crash_text": report.get("crash_text") or "", "hang_text": report.get("hang_text") or "",
+            # FR-18: resolved by the control plane when publishing; never part of the stored report
+            "user": (report.get("identity") or {}).get("user", ""),
+            "department": (report.get("identity") or {}).get("department", ""),
+            "groups": (report.get("identity") or {}).get("groups", "")}
 
 
 def round_lines(report: dict) -> list[dict]:
@@ -180,12 +267,24 @@ class LokiSink:
         body = {"streams": [{"stream": {"service_name": "ieso-investigator",
                                         "service_instance_id": line["endpoint"] or "unknown"},
                              "values": values}]}
+        self._push(body, "report")
+
+    def publish_detection(self, line: dict) -> None:
+        """One resolved detection (FR-18): drives the Grafana markers and the Detections table."""
+        body = {"streams": [{"stream": {"service_name": "ieso-detections",
+                                        "service_instance_id": line.get("endpoint") or "unknown"},
+                             "values": [[str(_event_ns(line.get("time", ""))), json.dumps(line),
+                                         {"event_type": "com.ieso.Detection",
+                                          "category": line.get("category", "")}]]}]}
+        self._push(body, "detection")
+
+    def _push(self, body: dict, what: str) -> None:
         req = urllib.request.Request(self.url, data=json.dumps(body).encode(), method="POST",
                                      headers={"Content-Type": "application/json"})
         try:
             urllib.request.urlopen(req, timeout=5).close()
         except (OSError, ValueError) as e:  # URLError/HTTPError are OSErrors
-            print(f"control-plane: report not pushed to Loki: {e}", flush=True)
+            print(f"control-plane: {what} not pushed to Loki: {e}", flush=True)
 
 
 class Index:
@@ -212,6 +311,11 @@ class Index:
             CREATE TABLE IF NOT EXISTS reports (
               id TEXT PRIMARY KEY, incident_id TEXT, created_at TEXT, report TEXT);
             CREATE INDEX IF NOT EXISTS events_by_endpoint ON events(endpoint, time);
+            CREATE TABLE IF NOT EXISTS directory (
+              tenant TEXT, user_ref TEXT, macos_user TEXT, full_name TEXT, corp_user TEXT, department TEXT,
+              groups TEXT, updated_at TEXT, PRIMARY KEY (tenant, user_ref));
+            CREATE TABLE IF NOT EXISTS group_names (
+              tenant TEXT, group_ref TEXT, name TEXT, PRIMARY KEY (tenant, group_ref));
             """
         )
 
@@ -259,8 +363,8 @@ class Index:
             for r in self._db.execute("SELECT id, endpoint, type, kind, data FROM events WHERE kind != 'bundle'"):
                 ep = eps.setdefault(r["endpoint"], {"id": r["endpoint"], "tenant": "", "attributes": {},
                                                     "simulated": False, "incidents": []})
-                ep["incidents"].append({"id": r["id"], "type": r["type"], "kind": r["kind"],
-                                        "data": json.loads(r["data"])})
+                data = {k: v for k, v in json.loads(r["data"]).items() if k not in IDENTITY_FIELDS}
+                ep["incidents"].append({"id": r["id"], "type": r["type"], "kind": r["kind"], "data": data})
         return list(eps.values())
 
     # ---- probes ----
@@ -356,6 +460,50 @@ class Index:
         with self._lock:
             return self._db.execute("SELECT * FROM bundles WHERE incident_id = ?", (incident_id,)).fetchone()
 
+    # ---- directory (FR-18): pseudonymous refs -> people; kept apart from the fleet inventory ----
+    def seed_groups(self, tenant: str, key: bytes, names: list[str]) -> None:
+        with self._lock:
+            self._db.executemany("INSERT OR REPLACE INTO group_names VALUES(?,?,?)",
+                                 [(tenant, identity_ref(key, tenant, "group", n), n) for n in names])
+            self._db.commit()
+
+    def import_directory(self, tenant: str, key: bytes, records: list[dict]) -> int:
+        now = datetime.now(timezone.utc).isoformat()
+        rows, groups = [], set()
+        for rec in records:
+            user = str(rec.get("macos_user", "")).strip()
+            if not user:
+                continue
+            gl = [str(g) for g in rec.get("groups", [])]
+            groups.update(gl)
+            rows.append((tenant, identity_ref(key, tenant, "user", user), user, rec.get("full_name", ""),
+                         rec.get("corp_user", ""), rec.get("department", ""), json.dumps(gl), now))
+        with self._lock:
+            self._db.executemany("INSERT OR REPLACE INTO directory VALUES(?,?,?,?,?,?,?,?)", rows)
+            self._db.commit()
+        self.seed_groups(tenant, key, sorted(groups))
+        return len(rows)
+
+    def resolve_identity(self, tenant: str, user_ref: str, group_refs: str = "") -> dict:
+        """People-readable identity for a detection; unresolved refs are shown as such, never guessed."""
+        refs = [g for g in (group_refs or "").split(",") if g]
+        with self._lock:
+            row = self._db.execute("SELECT * FROM directory WHERE tenant = ? AND user_ref = ?",
+                                   (tenant, user_ref)).fetchone() if user_ref else None
+            names = {r["group_ref"]: r["name"] for r in self._db.execute(
+                "SELECT group_ref, name FROM group_names WHERE tenant = ?", (tenant,))} if refs else {}
+        groups = [names.get(g, f"group {g[:8]}") for g in refs]
+        if not user_ref:
+            return {"resolved": False, "user": "no identity", "full_name": "", "corp_user": "", "department": "",
+                    "groups": "", "groups_all": ""}
+        if row is None:
+            return {"resolved": False, "user": f"unknown user (ref {user_ref[:8]})", "full_name": "", "corp_user": "",
+                    "department": "", "groups": short_groups(groups), "groups_all": ", ".join(groups)}
+        groups = groups or json.loads(row["groups"] or "[]")  # the endpoint's view wins; the directory is the fallback
+        return {"resolved": True, "user": row["macos_user"], "full_name": row["full_name"] or "",
+                "corp_user": row["corp_user"] or "", "department": row["department"] or "",
+                "groups": short_groups(groups), "groups_all": ", ".join(groups)}
+
     def stats(self) -> dict[str, int]:
         with self._lock:
             counters = {r["name"]: r["value"] for r in self._db.execute("SELECT * FROM counters")}
@@ -386,9 +534,23 @@ def identity(x_client_cn: str = Header(default=""), x_client_org: str = Header(d
 
 
 def create_app(index: Index, store: BundleStore, signer: Optional[ProbeSigner] = None,
-               report_sink: Optional[ReportSink] = None) -> FastAPI:
-    app = FastAPI(title="ieso control plane", version="0.4.0")
+               report_sink: Optional[ReportSink] = None, identity_keys: Optional[dict[str, bytes]] = None) -> FastAPI:
+    app = FastAPI(title="ieso control plane", version="0.5.0")
     signer = signer or ProbeSigner(None)
+    keys = identity_keys or {}
+    for tenant, key in keys.items():
+        index.seed_groups(tenant, key, WELL_KNOWN_GROUPS)
+
+    def publish_detection(who: Identity, ev: dict) -> None:
+        kind = INCIDENT_TYPES.get(ev["type"], "other")
+        publish = getattr(report_sink, "publish_detection", None)
+        if kind not in DETECTION_KINDS or publish is None:
+            return
+        data = ev.get("data") or {}
+        ident = index.resolve_identity(who.tenant, data.get("user_ref", ""), data.get("group_refs", ""))
+        publish({"incident_id": ev["id"], "endpoint": who.endpoint, "type": ev["type"], "kind": kind,
+                 "category": detection_category(kind, data), "time": ev.get("time", ""),
+                 "summary": detection_summary(kind, data), **ident})
 
     @app.get("/healthz")
     def healthz() -> dict:
@@ -407,6 +569,7 @@ def create_app(index: Index, store: BundleStore, signer: Optional[ProbeSigner] =
                 raise HTTPException(status_code=403, detail=f"source endpoint {claimed} != certificate {who.endpoint}")
             if index.add_event(who.tenant, who.endpoint, ev):
                 accepted += 1
+                publish_detection(who, ev)  # only new events: a retried batch adds no second marker
             else:
                 duplicates += 1
         return {"accepted": accepted, "duplicates": duplicates}
@@ -519,8 +682,24 @@ def create_app(index: Index, store: BundleStore, signer: Optional[ProbeSigner] =
         body = await request.json()
         rid = index.add_report(body.get("incident_id", ""), body)
         if report_sink is not None:
-            report_sink.publish(body)
+            inc = index.incident(body.get("incident_id", "")) or {}
+            data = inc.get("data") or {}
+            ident = index.resolve_identity(inc.get("tenant", ""), data.get("user_ref", ""), data.get("group_refs", ""))
+            report_sink.publish({**body, "identity": ident})  # names only in the Grafana line, not the stored report
         return {"id": rid}
+
+    # ---- FR-18 directory: plaintext people records in, refs computed here with the tenant key ----
+    @app.put("/v1/admin/directory")
+    async def admin_directory(request: Request) -> dict:
+        body = await request.json()
+        tenant = body.get("tenant", "tenant-demo")
+        if tenant not in keys:
+            raise HTTPException(status_code=503, detail=f"no identity key configured for tenant {tenant!r}")
+        return {"imported": index.import_directory(tenant, keys[tenant], body.get("users", []))}
+
+    @app.get("/v1/admin/directory/resolve")
+    def admin_resolve(user_ref: str, group_refs: str = "", tenant: str = "tenant-demo") -> dict:
+        return index.resolve_identity(tenant, user_ref, group_refs)
 
     @app.get("/v1/admin/reports")
     def admin_reports(incident_id: str = "") -> list[dict]:
@@ -539,7 +718,10 @@ def _default_app() -> FastAPI:
     key_path = os.environ.get("PROBE_SIGNING_KEY", "")
     key = open(key_path, "rb").read() if key_path and os.path.exists(key_path) else None
     loki = os.environ.get("LOKI_URL", "")
-    return create_app(Index(db_path), store, ProbeSigner(key), LokiSink(loki) if loki else None)
+    keys = load_identity_keys(os.environ.get("IDENTITY_KEY", ""))
+    print(f"control-plane: identity resolution {'on for ' + ', '.join(keys) if keys else 'off (no IDENTITY_KEY)'}",
+          flush=True)
+    return create_app(Index(db_path), store, ProbeSigner(key), LokiSink(loki) if loki else None, keys)
 
 
 app = _default_app() if os.environ.get("IESO_NO_DEFAULT_APP") is None else None

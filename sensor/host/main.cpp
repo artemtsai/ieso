@@ -8,6 +8,7 @@
  *          network comes up -> spool replays -> stub delivers -> ack removes it from disk.
  */
 #include <pthread.h>
+#include <pwd.h>
 #include <signal.h>
 #include <unistd.h>
 
@@ -19,11 +20,13 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "ieso/core/bus.hpp"
 #include "ieso/core/clock.hpp"
 #include "ieso/core/codec.hpp"
 #include "ieso/core/event_factory.hpp"
+#include "ieso/core/identity_source.hpp"
 #include "ontology/events.hpp"
 #include "ieso/core/pools.hpp"
 #include "ieso/core/runtime.hpp"
@@ -41,6 +44,7 @@
 #if IESO_HAVE_MACOS
 #include "log_collector/log_collector.hpp"
 #include "ieso/macos/ecdsa_probe_verifier.hpp"
+#include "ieso/macos/macos_identity_source.hpp"
 #include "ieso/macos/macos_diagnostics_platform.hpp"
 #include "process_watcher/process_watcher.hpp"
 #include "resource_sampler/resource_sampler.hpp"
@@ -216,6 +220,7 @@ struct Args {
   std::string app_backend;          ///< Target of net.synthetic_tls (the app's own backend URL).
   std::string demo_proxy;           ///< Stands in for the system HTTPS proxy in the demo.
   std::string app_backend_direct;   ///< "host:port" for the probe's direct (no-proxy) path.
+  std::string identity_key;         ///< FR-18 tenant identity key file; empty = no user/group refs (fails closed).
 };
 
 /**
@@ -254,6 +259,8 @@ ieso::SRESULT parse_args(int argc, char** argv, Args& out) {
       out.demo_proxy = argv[++i];
     } else if (a == "--app-backend-direct" && has_value) {
       out.app_backend_direct = argv[++i];
+    } else if (a == "--identity-key" && has_value) {
+      out.identity_key = argv[++i];
     } else if (a == "--log-level" && has_value) {
       const std::string l = argv[++i];
       const std::array<std::pair<const char*, ieso::trace::Level>, 6> names = {{{"fatal", ieso::trace::Level::Fatal},
@@ -280,6 +287,46 @@ ieso::SRESULT parse_args(int argc, char** argv, Args& out) {
     out.data_dir = std::filesystem::path(home != nullptr ? home : "/tmp") / "Library/Application Support/ieso";
   }
   return SRESULT::Ok;
+}
+
+/**
+ * @brief Account name of the user the sensor runs as, for the redactors' known-name pass.
+ * @param[out] out Names (empty when the uid has no account).
+ * @return SRESULT::Ok.
+ */
+ieso::SRESULT own_account_names(std::vector<std::string>& out) {
+  std::array<char, 16 * 1024> buf{};
+  passwd pw{};
+  passwd* res = nullptr;
+  if (getpwuid_r(getuid(), &pw, buf.data(), buf.size(), &res) == 0 && res != nullptr && res->pw_name != nullptr) {
+    out.emplace_back(res->pw_name);
+  }
+  return ieso::SRESULT::Ok;
+}
+
+/**
+ * @brief Loads the FR-18 identity key file ("tenant=..." and "key=<hex>").
+ * @param[in] path File path.
+ * @param[out] out Parsed key.
+ * @retval SRESULT::Ok
+ * @retval SRESULT::NotFound        The file cannot be opened.
+ * @retval SRESULT::InvalidArgument The file is malformed (see parse_identity_key).
+ */
+ieso::SRESULT load_identity_key(const std::string& path, ieso::IdentityKey& out) {
+  using ieso::SRESULT;
+  std::FILE* f = std::fopen(path.c_str(), "rb");
+  if (f == nullptr) {
+    HS_TRACE_ERROR(kComponent, "identity key {} cannot be opened", path);
+    return SRESULT::NotFound;
+  }
+  std::string text;
+  std::array<char, 512> buf{};
+  std::size_t n = 0;
+  while ((n = std::fread(buf.data(), 1, buf.size(), f)) > 0 && text.size() < 4096) text.append(buf.data(), n);
+  (void)std::fclose(f);  // read-only file: a close failure loses nothing
+  const SRESULT r = ieso::parse_identity_key(text, out);
+  if (HS_FAILED(r)) HS_TRACE_ERROR(kComponent, "identity key {} is malformed (expects tenant= and key=<hex>)", path);
+  return r;
 }
 
 #if IESO_HAVE_MACOS
@@ -328,6 +375,9 @@ ieso::SRESULT run_agent(const Args& args) {
   DiagnosticsOptions dopts;
   dopts.incident_dir = args.data_dir / "incidents";
   dopts.redaction_salt = endpoint;
+  std::vector<std::string> own_names;  // e.g. "-Users-<name>-" in an encoded temp path is not a home path
+  HS_RETURN_IF_FAILED(own_account_names(own_names));
+  dopts.redaction_names = own_names;
   dopts.checkpoint_file = args.data_dir / "recorder.ckpt";  // NFR-11: history survives restart / update / reboot
   if (!args.probe_key.empty()) {  // FR-14: remote probes only with a pinned control-plane key
     std::unique_ptr<macos::EcdsaProbeVerifier> verifier;
@@ -342,8 +392,19 @@ ieso::SRESULT run_agent(const Args& args) {
   macos::WatcherOptions wopts;
   wopts.target_name = args.target;
 
+  IdentityStamping identity;  // FR-18: pseudonymous user/group refs on detections, only with a tenant key
+  if (!args.identity_key.empty()) {
+    HS_RETURN_IF_FAILED(load_identity_key(args.identity_key, identity.key));
+    identity.source = std::make_shared<macos::MacosIdentitySource>();
+    HS_TRACE_INFO(kComponent, "identity stamping on: tenant {} (user/group leave the Mac only as HMAC refs)",
+                  identity.key.tenant);
+  } else {
+    HS_TRACE_INFO(kComponent, "identity stamping off (no --identity-key): detections carry no user/group refs");
+  }
+
   // Consumers first, producers last: Runtime stops in reverse, so producers stop before their consumers.
-  HS_RETURN_IF_FAILED(runtime.add(std::make_shared<PiiFilter>(bus, factory, Redactor(endpoint))));
+  HS_RETURN_IF_FAILED(
+      runtime.add(std::make_shared<PiiFilter>(bus, factory, Redactor(endpoint, own_names), std::move(identity))));
   if (!args.backend.empty()) {
     TlsConfig tls;
     tls.ca_file = (args.tls_dir / "ca.pem").string();
@@ -402,12 +463,21 @@ int main(int argc, char** argv) {
         "                     [--backend https://localhost:4318 --tls-dir backend/certs/out --endpoint-id ep-demo\n"
         "                      --control-plane https://localhost:8443 --collector-health https://localhost:13133/]\n"
         "                     [--probe-key backend/certs/out/probe-signing.pub.pem --app-backend URL --demo-proxy URL\n"
-        "                      --app-backend-direct host:port]\n",
+        "                      --app-backend-direct host:port] [--identity-key backend/certs/out/identity-hmac.key]\n",
         stderr);
     return 2;
   }
   (void)ieso::trace::set_level(args.level);  // always Ok
-  if (args.selftest) return HS_SUCCEEDED(selftest()) ? 0 : 1;
+  if (args.selftest) {
+    if (!args.identity_key.empty()) {  // validate the FR-18 key file too, without printing it
+      ieso::IdentityKey key;
+      if (HS_FAILED(load_identity_key(args.identity_key, key))) return 1;
+      HS_TRACE_INFO(kComponent, "identity stamping: on (tenant {})", key.tenant);
+    } else {
+      HS_TRACE_INFO(kComponent, "identity stamping: off (no --identity-key)");
+    }
+    return HS_SUCCEEDED(selftest()) ? 0 : 1;
+  }
 #if IESO_HAVE_MACOS
   return HS_SUCCEEDED(run_agent(args)) ? 0 : 1;
 #else

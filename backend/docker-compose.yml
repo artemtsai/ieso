@@ -52,6 +52,7 @@ services:
       S3_BUCKET: ieso-bundles
       DB_PATH: /data/incidents.db
       PROBE_SIGNING_KEY: /certs/probe-signing.key   # signs probe requests; the sensor pins the public key
+      IDENTITY_KEY: /certs/identity-hmac.key        # FR-18: resolves user/group refs (same key as the sensor)
       LOKI_URL: http://loki:3100   # investigation reports -> Grafana panels (best effort)
       PROBES_PER_ENDPOINT_HOUR: ${IESO_PROBES_PER_ENDPOINT_HOUR:-20}   # policy budget; raise only for testing
     volumes:

@@ -395,6 +395,9 @@ struct TelemetryDelivered final : Event {
 /**
  * @brief Sanitized CloudEvents 1.0 envelope.
  * @note hdr.id equals the source event id, so retries keep the same identity for backend dedupe.
+ * @note FR-18: with an identity key, incident envelopes (and target launches) also carry `user_ref` and
+ *       `group_refs` (comma-separated) in data: tenant-keyed HMAC refs of the target's owner, added by the PII
+ *       filter. No source event has identity fields; raw user and group names never leave the Mac.
  * @warning Not egress-eligible itself: the PII filter never sees its own output.
  */
 class CloudEventSanitized final : public Event {

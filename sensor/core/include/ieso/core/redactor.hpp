@@ -3,13 +3,15 @@
  * @brief Edge PII redaction rules (DESIGN.md §9.6, NFR-7).
  * @details Hand-written scanners, no std::regex (no exceptions, bounded cost per byte).
  *          Rules: secrets in key=value / Bearer, emails, home-directory user names,
- *          IPv4/IPv6 (salted hash, so equal IPs still correlate), long hex/base64 secrets.
+ *          IPv4/IPv6 (salted hash, so equal IPs still correlate), long hex/base64 secrets, and known local
+ *          account names anywhere in the text (e.g. "-Users-<name>-" in an encoded temp path), as whole words.
  */
 #pragma once
 
 #include <cstddef>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "ieso/core/sresult.hpp"
 
@@ -17,7 +19,7 @@ namespace ieso {
 
 /**
  * @brief Stateless, thread-safe text redactor.
- * @note Order of passes: key=value secrets, Bearer tokens, emails, home paths, IPs, long secrets.
+ * @note Order of passes: key=value secrets, Bearer tokens, emails, home paths, known names, IPs, long secrets.
  */
 class Redactor {
  public:
@@ -27,8 +29,10 @@ class Redactor {
   /**
    * @brief Creates a redactor.
    * @param[in] ip_salt Per-tenant salt for IP hashing; never leaves the endpoint.
+   * @param[in] known_names Local account names to scrub wherever they appear (case-insensitive, whole words;
+   *            names shorter than 3 characters are ignored so ordinary words are not mangled).
    */
-  explicit Redactor(std::string ip_salt);
+  explicit Redactor(std::string ip_salt, std::vector<std::string> known_names = {});
 
   /**
    * @brief Applies all rules.
@@ -54,6 +58,16 @@ class Redactor {
    */
   SRESULT hash_ip(std::string_view ip, std::string& out) const;
 
+  /**
+   * @brief Replaces each whole-word, case-insensitive occurrence of @p names with "<user>".
+   * @param[in] in Text.
+   * @param[in] names Names (lowercase or not; shorter than 3 characters are skipped).
+   * @param[out] out Result.
+   * @return SRESULT::Ok.
+   * @note Also used by the PII filter for the target owner's name, which is only known at run time (FR-18).
+   */
+  static SRESULT scrub_names(std::string_view in, const std::vector<std::string>& names, std::string& out);
+
  private:
   /// @brief key=value / key: value secrets. @param[in] in Text. @param[out] out Result. @return Ok.
   SRESULT pass_kv_secrets(std::string_view in, std::string& out) const;
@@ -68,7 +82,8 @@ class Redactor {
   /// @brief Long hex (>= 32) or base64-ish (>= 40) runs. @param[in] in Text. @param[out] out Result. @return Ok.
   SRESULT pass_long_secrets(std::string_view in, std::string& out) const;
 
-  const std::string salt_;  ///< IP hash salt.
+  const std::string salt_;                ///< IP hash salt.
+  const std::vector<std::string> names_;  ///< Known account names.
 };
 
 }  // namespace ieso

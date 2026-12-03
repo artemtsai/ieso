@@ -40,6 +40,11 @@ so it survives the app's crash.
 - Typed subscriptions returning RAII tokens. Bounded queue per event class:
   routine telemetry may be sampled/dropped (count drops); incidents/control never dropped.
 - Only the PII Filter can construct `CloudEventSanitized`; it subscribes only to egress-eligible types.
+- Identity (FR-18): user and group leave the Mac only as tenant-keyed HMAC refs (`user_ref`, `group_refs`), stamped
+  by the PII filter on incidents; raw names never leave it, and without `--identity-key` no identity is sent at all.
+  A secret key, not the tenant ID as a salt (names are guessable). Only the control plane resolves refs, from its
+  directory, and writes the `com.ieso.Detection` lines Grafana shows. Identity never enters the fleet view, the
+  investigator's context or the LLM.
 - Spool: at-least-once with stable event IDs, backend dedupe, priority drain, backoff + jitter, TTL purge.
 - Tiered flight recorder: 5 s @100 ms, 10 min @1 s, 24 h of 1-min aggregates; the 10 min and 24 h tiers are
   mandatorily persisted (crash-safe checkpoint at most every 60 s, restored on start; NFR-11).

@@ -86,7 +86,7 @@ Read it top down. The sensor observes the app only through macOS telemetry. All 
 
 ## 5. Functional requirements
 
-FR-1 to FR-10 keep the original intent, with mechanisms made concrete. FR-11 to FR-17 are new and answer the "logs are only somewhat helpful" and "customer not accessible" parts of the prompt.
+FR-1 to FR-10 keep the original intent, with mechanisms made concrete. FR-11 to FR-18 are new and answer the "logs are only somewhat helpful" and "customer not accessible" parts of the prompt.
 
 | ID | Requirement | Description | Area |
 | --- | --- | --- | --- |
@@ -107,6 +107,7 @@ FR-1 to FR-10 keep the original intent, with mechanisms made concrete. FR-11 to 
 | FR-15 | Fleet differential diagnosis | Compare failing endpoints with healthy ones on the same app version and find the attributes that are over-represented among failures. | Diagnosis loop (new) |
 | FR-16 | AI investigator | An LLM-driven loop reads the bundle and the fleet diff, forms ranked hypotheses, chooses probes to separate them, and stops at a root-cause report with its evidence chain and a confidence level. | Diagnosis loop (new) |
 | FR-17 | Incident index | Every incident is searchable by endpoint, app version, symptom class, crash signature and root cause. | Diagnosis loop (new) |
+| FR-18 | Who was affected | Every detection in Grafana shows the macOS account that ran the app, its groups, and the person's corporate identity and department. The Mac sends only pseudonymous, tenant-keyed HMAC refs; the control plane resolves them from a directory. Identity never reaches the investigator or the LLM (§9.6, §11). | Diagnosis loop (new) |
 
 ## 6. Non-functional requirements
 
@@ -152,6 +153,8 @@ Every event carries `id` (UUIDv7), `endpoint_id`, `ts`, `class` and `egress` fla
 | `SpoolStorageUpdated` | Storage | Routine | No | Spool size, oldest age |
 | `NetworkStatusChanged` | Transport | Control | No | Online/offline |
 | `TelemetryDelivered` | Transport | Routine | No | Event IDs acknowledged |
+
+**Identity fields (FR-18).** No source event carries identity. With a tenant identity key, the PII filter adds two fields to every incident envelope (and to target launches): `user_ref`, the HMAC ref of the account running the app, and `group_refs`, the comma-separated refs of its groups. Both are verbatim sensor-generated identifiers.
 
 The main changes from the first draft: the new event types for user-visible errors, resource anomalies, escalation, incident bundles and probes, and the explicit egress and overflow columns.
 
@@ -236,7 +239,19 @@ The snapshot is diffed against the last-known-good baseline (OS build, app versi
 
 ### 9.6 PII routing
 
-Egress eligibility is part of the event type. The PII filter subscribes only to those types, so it never sees its own output. `CloudEventSanitized` can only be built by the PII filter (private constructor, filter is a friend), so unsanitized data cannot reach egress by accident. Redaction covers user names in paths, emails, tokens, IPs (hashed), and free text from dialogs and logs.
+Egress eligibility is part of the event type. The PII filter subscribes only to those types, so it never sees its own output. `CloudEventSanitized` can only be built by the PII filter (private constructor, filter is a friend), so unsanitized data cannot reach egress by accident. Redaction covers user names in paths, emails, tokens, IPs (hashed), and free text from dialogs and logs. Known local account names (the sensor's own, and the target owner's once resolved) are also scrubbed wherever they appear as whole words, so a name embedded in an unusual path such as `-Users-<name>-` doesn't leak.
+
+**Who was affected, without sending names (FR-18).** On each target launch the PII filter resolves the process owner (uid via libproc, then `getpwuid_r` and `getgrouplist`) and immediately turns the account and group names into refs:
+
+```
+user_ref   = HMAC-SHA256(tenant_key, tenant_id + "|user|"  + lowercase(account))[:32 hex]
+group_refs = HMAC-SHA256(tenant_key, tenant_id + "|group|" + group)[:32 hex], ...
+```
+
+- **Only refs leave the Mac.** Raw names stay inside the filter, and the refs are stamped on every incident envelope. The refs are kept after the app exits, because a crash report arrives after the exit event.
+- **A secret key, not a salt.** The tenant ID is in every certificate and record, and account names are guessable, so a hash salted only with the tenant ID could be reversed offline by hashing candidate names. With a secret key, nobody without it can compute a ref. The tenant ID stays in the message for domain separation, so the same person in two tenants gets unrelated refs.
+- **Fails closed.** Without a key (`--identity-key`), no identity fields are sent at all.
+- **Key management.** In the demo, `gen_certs.sh` writes `identity-hmac.key`. In production, each tenant's key is derived from a backend master secret with `HKDF-SHA256(master, info = "ieso-identity|" + tenant_id)` and delivered at enrollment. Rotation means a new key and a re-import of the directory.
 
 ### 9.7 Spool and replay without loops or storms
 
@@ -298,11 +313,14 @@ The backend separates three data shapes: time series, logs, and incident bundles
 | Logs | Sanitized log records and timelines | Loki | Loki cluster / ClickHouse |
 | Bundles | Signed incident bundles (blobs) | SeaweedFS (S3 API) | S3 with lifecycle rules |
 | Incident index | Searchable incidents, crash signatures, fleet attributes, root causes | SQLite / Postgres | Postgres + ClickHouse for cohort queries |
-| Control plane | Enrollment, policy, probe requests (signed) | FastAPI service | Same, horizontally scaled; HSM-backed signing key |
+| Control plane | Enrollment, policy, probe requests (signed), identity resolution (FR-18) | FastAPI service | Same, horizontally scaled; HSM-backed signing key |
+| Directory | Pseudonymous refs → macOS account, full name, corporate user, department, groups | SQLite table, filled by `PUT /v1/admin/directory` | HR / MDM directory sync (Entra ID, Okta, Jamf) |
 | Investigator | Fleet diff + AI loop | Python worker | Queue-driven workers, per-tenant rate limits |
 | UI | Health timelines, incident view, root-cause reports | Grafana + a small incident page | Same |
 
-**Grafana views:** per-endpoint timeline (CPU/RSS/threads with crash, hang and dialog markers, logs below); fleet view (incidents by crash signature and app version); investigation view (hypotheses, probes run, evidence).
+**Grafana views:** per-endpoint timeline (CPU/RSS/threads with crash, hang and dialog markers whose tooltips show who was affected, logs below); a Detections table with the user, corporate identity, department and groups of every detection; fleet view (incidents by crash signature and app version); investigation view (hypotheses, probes run, evidence).
+
+**Identity resolution (FR-18).** Admins import plaintext people records (`macos_user`, `full_name`, `corp_user`, `department`, `groups`) with `PUT /v1/admin/directory`; the control plane computes their refs with the tenant key, so admins never handle hashes. Well-known macOS groups (`staff`, `admin`, `everyone`…) resolve without an import. For each newly accepted detection (crash, hang, resource anomaly, error dialog) the control plane resolves the refs and pushes one `com.ieso.Detection` line to Loki, labeled with the certificate-bound endpoint and a category (crash, hang, resource, network, permission, error). Grafana's markers and Detections table read those lines; investigation report lines carry the same user, department and groups. Retried deliveries add no second line, unknown refs show as `unknown user (ref …)`, and the directory is kept apart from the fleet inventory, so identity never enters `/v1/admin/fleet` or the investigator's context.
 
 **Multi-tenancy:** every record carries a tenant ID derived from the client certificate, never from the payload.
 
@@ -318,7 +336,8 @@ A diagnostics agent with root, Full Disk Access and a remote probe channel is an
 | Impersonated backend / TLS interception | Pinned backend CA; TLS 1.3 only (no downgrade to TLS 1.2 cipher suites); corporate TLS inspection must be bypassed for the agent's domain (documented deployment requirement) |
 | Agent tampering or killing | Root-owned LaunchDaemon with KeepAlive, code signature checked at launch, heartbeat gaps alerted in the backend; ES-based self-protection once shipped as a system extension |
 | Forged or altered incident bundles | Bundles hashed and signed with the device key; backend verifies before indexing |
-| PII leak to the LLM | Only sanitized evidence is sent; tenant-level switch to use the offline investigator instead; no training on customer data |
+| PII leak to the LLM | Only sanitized evidence is sent, with identity refs stripped from the context; tenant-level switch to use the offline investigator instead; no training on customer data |
+| Re-identifying users from egress or a database dump | Identity leaves the Mac only as tenant-keyed HMAC refs (FR-18); without the key, refs can't be computed for guessed names; the directory that maps refs to people lives only in the control plane |
 | Agent harms the app it protects | Observer-effect budget, background QoS, kill-switch policy to drop to passive mode |
 
-**Privacy defaults:** no file contents, no keystrokes, no screenshots; dialog text and log messages redacted at the edge; private os\_log data stays redacted unless the customer enables it via profile; retention per tenant (default 30 days for bundles).
+**Privacy defaults:** no file contents, no keystrokes, no screenshots; no user or group names in egress (pseudonymous refs only, and none at all without a tenant identity key); dialog text and log messages redacted at the edge; private os\_log data stays redacted unless the customer enables it via profile; retention per tenant (default 30 days for bundles).

@@ -44,10 +44,17 @@ struct <Name> final : Event {
 When unsure, use redact, or free text. A field that's redacted by mistake is easy to fix later; a leak can't be
 taken back.
 
+**Never add identity fields to an event.** Who ran the app (FR-18) is stamped by the PII filter only, as
+`user_ref` / `group_refs` on incident-class envelopes. A new `Incident`-class event gets them automatically. Don't
+carry a uid, account or group name in the event itself.
+
 ## 4. Downstream consumers (egress events)
 - **Cloud client:** the event ships as CloudEvent type `com.ieso.<Name>`, and `Incident` class is sent at once,
   not batched. Nothing to change unless it needs special OTLP mapping in `otlp_json`.
 - **Control plane:** for a new incident kind, add it to `INCIDENT_TYPES` in `backend/control-plane/app/main.py`.
+  If it's a detection people should see in Grafana with who was affected, add the kind to `DETECTION_KINDS`, give
+  it a line in `detection_summary()` and `detection_category()`, then add a marker and a Detections color for that
+  category in the dashboard.
   Otherwise it's indexed as `other`.
 - **Investigator:** if it's a new symptom, extend `classify()` in `investigator/ieso_investigator/fleet_diff.py`,
   and the rules in `reasoners.py`.

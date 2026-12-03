@@ -200,6 +200,10 @@ docker compose --profile tools run --rm investigator doctor --live              
 - **Privacy:** the reasoner only ever sees data that has passed the endpoint's PII filter. User names, home paths
   and IP addresses are redacted or hashed before they leave the Mac. Recordings for replay contain only that
   sanitized context.
+- **Who was affected (FR-18):** detections carry pseudonymous user and group refs so that *people* can see who was
+  affected in Grafana. The investigator never does. The incident view drops the refs, and the fleet view has them
+  stripped by the control plane, so neither Claude's context nor the reasoning trace contains identity, even hashed.
+  A root cause should follow from evidence, not from who the user is.
 - **The API key:** read from `ANTHROPIC_API_KEY` only (shell or the gitignored `backend/.env`). It's never logged,
   printed or recorded.
 - **Cost:** one Claude call per round, 1–3 rounds per incident (a few cents). Watch mode is capped per hour, and the

@@ -3,6 +3,7 @@
 #   ca.pem/ca.key           local root CA, pinned by the sensor (only trusted CA)
 #   server.pem/server.key   backend ingress cert for localhost / 127.0.0.1 (collector + control plane)
 #   endpoint.pem/.key/.p12  endpoint client identity; CN = endpoint id (tenant/endpoint derive from the cert, §11)
+#   identity-hmac.key       FR-18 tenant pseudonymization key (tenant= + key=<hex>), shared by sensor + control plane
 # Output: backend/certs/out/ (gitignored). Idempotent: keeps an existing CA unless --force.
 set -euo pipefail
 DIR="${IESO_CERT_OUT:-$(cd "$(dirname "$0")" && pwd)/out}"   # override for tests
@@ -43,6 +44,13 @@ openssl pkcs12 -export -legacy -in endpoint.pem -inkey endpoint.key -certfile ca
 if [ ! -f probe-signing.key ]; then
   openssl ecparam -name prime256v1 -genkey -noout -out probe-signing.key 2>/dev/null
   openssl ec -in probe-signing.key -pubout -out probe-signing.pub.pem 2>/dev/null
+fi
+
+# --- FR-18: tenant identity key. The sensor sends HMAC(key, tenant|user|name) instead of user/group names; only
+# the control plane (same key + the directory) resolves them. Production: per-tenant key derived with HKDF from a
+# backend master secret and delivered at enrollment. Kept across runs so earlier refs keep resolving.
+if [ ! -f identity-hmac.key ]; then
+  printf 'tenant=tenant-demo\nkey=%s\n' "$(openssl rand -hex 32)" > identity-hmac.key
 fi
 
 # --- Step 4 network-failure demo (fictional names): the app's own backend CA and a TLS-inspecting proxy's CA.

@@ -140,7 +140,39 @@ SRESULT match_ipv6(std::string_view s, std::size_t pos, std::size_t& len) {
 
 }  // namespace
 
-Redactor::Redactor(std::string ip_salt) : salt_(std::move(ip_salt)) {}
+Redactor::Redactor(std::string ip_salt, std::vector<std::string> known_names)
+    : salt_(std::move(ip_salt)), names_(std::move(known_names)) {}
+
+SRESULT Redactor::scrub_names(std::string_view in, const std::vector<std::string>& names, std::string& out) {
+  std::string cur(in);
+  for (const std::string& name : names) {
+    if (name.size() < 3) continue;
+    std::string next;
+    std::size_t i = 0;
+    while (i < cur.size()) {  // one left-to-right pass per name: bounded by the text length
+      bool match = i + name.size() <= cur.size();
+      for (std::size_t k = 0; match && k < name.size(); ++k) {
+        match = std::tolower(static_cast<unsigned char>(cur[i + k])) ==
+                std::tolower(static_cast<unsigned char>(name[k]));
+      }
+      if (match) {
+        bool before = false;
+        bool after = false;
+        if (i > 0) HS_RETURN_IF_FAILED(is_alnum(cur[i - 1], before));
+        if (i + name.size() < cur.size()) HS_RETURN_IF_FAILED(is_alnum(cur[i + name.size()], after));
+        if (!before && !after) {
+          next += "<user>";
+          i += name.size();
+          continue;
+        }
+      }
+      next.push_back(cur[i++]);
+    }
+    cur = std::move(next);
+  }
+  out = std::move(cur);
+  return SRESULT::Ok;
+}
 
 SRESULT Redactor::hash_ip(std::string_view ip, std::string& out) const {
   std::uint64_t h = 1469598103934665603ull;  // FNV-1a 64
@@ -355,6 +387,8 @@ SRESULT Redactor::redact(std::string_view in, std::string& out) const {
   HS_RETURN_IF_FAILED(pass_bearer(a, b));
   HS_RETURN_IF_FAILED(pass_emails(b, a));
   HS_RETURN_IF_FAILED(pass_home_paths(a, b));
+  HS_RETURN_IF_FAILED(scrub_names(b, names_, a));
+  b.swap(a);
   HS_RETURN_IF_FAILED(pass_ips(b, a));
   HS_RETURN_IF_FAILED(pass_long_secrets(a, out));
   return SRESULT::Ok;

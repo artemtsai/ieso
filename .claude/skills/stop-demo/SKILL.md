@@ -53,3 +53,6 @@ didn't start.
   the variable is back at 20 per hour.
 - **Bringing it back:** use `/run-demo`. After a plain stop (no wipe), the fleet and earlier reports are still
   there, so re-importing the sim is harmless: events are deduped by ID.
+- **Identity directory (FR-18):** it lives in the control plane's volume, so a plain stop keeps it and `--wipe`
+  deletes it. `demo_up.sh` registers this Mac's user again either way. The identity key
+  (`backend/certs/out/identity-hmac.key`) isn't touched by either; deleting it makes old refs unresolvable.

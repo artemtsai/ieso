@@ -30,6 +30,10 @@ detected, the report line and the Grafana links.
 - **Report:** `permission_denied` at about 0.85. It usually uses `env.extensions` to rule out a DLP extension.
 - **Grafana:** a yellow permission marker.
 
+- **Who was affected (FR-18):** the marker tooltip and the new row in the **Detections** table show your macOS
+  account, its groups and the demo department (Engineering). The Mac sent only HMAC refs; the control plane
+  resolved them from the directory that `demo_up.sh` filled.
+
 ## Notes
 - **Accessibility:** needs Accessibility for the app that runs the sensor.
 - **Full Disk Access:** if your terminal has it, DemoApp may be able to read the file, and nothing fails. The script

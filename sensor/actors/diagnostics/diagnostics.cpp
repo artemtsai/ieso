@@ -77,7 +77,7 @@ DiagnosticsActor::DiagnosticsActor(EventBus& bus, EventFactory& factory, const I
       clock_(clock),
       platform_(std::move(platform)),
       opts_(std::move(opts)),
-      redactor_(opts_.redaction_salt),
+      redactor_(opts_.redaction_salt, opts_.redaction_names),
       budget_(clock, opts_.captures_per_incident, opts_.captures_per_hour),
       probe_budget_(clock, opts_.probes_per_incident, opts_.probes_per_hour) {}
 

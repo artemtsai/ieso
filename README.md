@@ -100,6 +100,9 @@ Two constraints shape everything:
   bus, incidents are never dropped, and its budget is under 1% CPU and 50 MB RSS.
 - **Privacy by construction.** A PII filter is the only way out of the Mac, so user names, home paths, emails and
   secrets are redacted and IP addresses hashed before anything leaves.
+- **Who was affected, without sending names.** Every detection in Grafana shows the account that ran the app, its
+  groups, and the person's corporate identity and department. The Mac sends only pseudonymous, tenant-keyed HMAC
+  refs; the control plane resolves them from a directory, and identity never reaches the AI investigator.
 - **TLS 1.3 + mutual TLS only**, on every hop from endpoint to backend. TLS 1.2 is refused on both sides, and events
   survive being offline in an at-least-once disk spool.
 - **Fleet differential diagnosis.** Over 200 simulated endpoints plus the real Mac, it finds which attribute the
@@ -187,7 +190,10 @@ minutes. It then does the following:
 - brings up the backend: Grafana, the control plane, the always-on `investigator-watch`, and the demo network with
   the CorpGuard proxy;
 - imports the 200-endpoint simulated fleet and registers this Mac;
-- starts the sensor in the background.
+- registers your macOS account in the directory, with a fictional corporate identity
+  (`<you>@corp.example`, Engineering), so detections show who was affected;
+- starts the sensor in the background;
+- opens DemoApp, ready for you to click a fault button (skip with `--no-app`).
 
 It ends by printing the Grafana link. The script is safe to run again.
 
@@ -204,8 +210,8 @@ investigator's report and prints it with Grafana links:
 | `scripts/demo_fault.sh permission` | The app reads a privacy-protected file and shows *Permission denied* | yellow | `permission_denied` ~0.80–0.86 |
 
 Other ways to break it:
-- **The DemoApp window:** `open build/demo-app/DemoApp.app` has a button for each fault. Its *Network failure*
-  button alone calls an unreachable host; for the TLS-interception story, use `demo_fault.sh network`.
+- **The DemoApp window** that `demo_up.sh` opens has a button for each fault. It's launched with the demo network
+  settings, so its *Network failure* button plays the same TLS-interception story as `demo_fault.sh network`.
 - **Launch arguments:** `open -n build/demo-app/DemoApp.app --args --fault <crash|hang|leak|permission> --after 4`.
 - **Claude Code:** `/cause-crash`, `/cause-hang`, `/cause-leak`, `/cause-network` and `/cause-permission`.
 
@@ -218,25 +224,27 @@ Open the link that `demo_up.sh` printed, or http://localhost:3000 → Dashboards
 login is needed.
 
 <div align="center">
-  <img src="docs/images/grafana-dashboard.png" alt="The Ieso endpoint timeline dashboard with numbered callouts: endpoint picker, incident filter, marker toggles, time range, incident markers on the charts, the memory leak ramp, and the investigation reports table columns" width="900">
+  <img src="docs/images/grafana-dashboard.png" alt="The Ieso endpoint timeline dashboard with numbered callouts: endpoint picker, incident filter, marker toggles, time range, incident markers on the charts, the memory leak ramp, the Detections table with who was affected, and the investigation reports table columns" width="900">
 </div>
 
 | # | What it is | How to use it |
 | --- | --- | --- |
 | 1 | **endpoint** picker | Choose `ep-demo`, this Mac. The simulated fleet has no live metrics. |
-| 2 | **Incident (evidence filter)** | Filled in by a click in the table (7, 8). Clear it to see every report's evidence again. |
+| 2 | **Incident (evidence filter)** | Filled in by a click in a table (8, 9, or a Detections row). Clear it to see every report's evidence again. |
 | 3 | **Marker toggles** | Show or hide one kind of incident marker. They double as the color legend: crash red, hang light blue, resource dark orange, network purple, permission yellow. |
 | 4 | **Time range** and refresh | Use "Last 15 minutes" or "Last 30 minutes" while you break the app. The view refreshes every 10 s. |
-| 5 | **Incident markers** | One dashed line per incident, across all four charts. Hover over a marker to see the crash signature, hang duration or dialog text. |
+| 5 | **Incident markers** | One dashed line per incident, across all four charts. Hover over a marker to see what happened (crash signature, hang duration or dialog text) and who was affected: account, groups and department. |
 | 6 | **Metric charts** | DemoApp's CPU, memory, threads and open files. The leak shows as memory climbing. |
-| 7 | **Incident** column | Click it to open that incident's **evidence chain**, full screen. Press **Esc** to come back. |
-| 8 | **Root cause**, colored by cause | Same click as 7. |
-| 9 | **Confidence** | Green at 80% or higher, orange from 50%, red below. |
-| 10 | **Reasoner** | Click it to open the round-by-round **reasoning trace**. Press **Esc** to come back. |
-| 11 | **Fleet impact** | The attribute the affected endpoints share, its lift, and how many more endpoints are at risk. |
-| 12 | **Investigation evidence chain** | The newest reports' evidence, root cause and fix. Further down: the raw incidents and every sanitized event. |
+| 7 | **Detections** table | One row per detection, with the person who was running the app (see below). |
+| 8 | **Incident** column | Click it to open that incident's **evidence chain**, full screen. Press **Esc** to come back. |
+| 9 | **Root cause**, colored by cause | Same click as 8. |
+| 10 | **User**, **Department**, **Groups** | Who was affected by the incident this report explains. |
+| 11 | **Confidence** | Green at 80% or higher, orange from 50%, red below. |
+| 12 | **Reasoner** | Click it to open the round-by-round **reasoning trace**. Press **Esc** to come back. |
+| 13 | **Fleet impact** | The attribute the affected endpoints share, its lift, and how many more endpoints are at risk. |
+| 14 | **Investigation evidence chain** | The newest reports' evidence, root cause and fix. Further down: the raw incidents and every sanitized event. |
 
-The **evidence chain** (click 7 or 8) shows one report's reasoning as a list of concrete observations:
+The **evidence chain** (click 8 or 9) shows one report's reasoning as a list of concrete observations:
 
 <div align="center">
   <img src="docs/images/grafana-evidence.png" alt="The evidence chain for one network incident, with numbered callouts" width="900">
@@ -249,7 +257,7 @@ The **evidence chain** (click 7 or 8) shows one report's reasoning as a list of 
    fleet statistic.
 5. The suggested fix.
 
-The **reasoning trace** (click 10) shows how the investigator got there, one round at a time:
+The **reasoning trace** (click 12) shows how the investigator got there, one round at a time:
 
 <div align="center">
   <img src="docs/images/grafana-trace.png" alt="The round-by-round reasoning trace for one network incident, with numbered callouts" width="900">
@@ -260,6 +268,25 @@ The **reasoning trace** (click 10) shows how the investigator got there, one rou
 3. The hypotheses, with confidences and rationales.
 4. The probes Claude proposed, what the policy approved, and the probe results (signed, verified and run on the Mac).
 5. The round's conclusion. The next round starts below it.
+
+The **Detections** table (7) lists every detection on the endpoint with the person who was running the app:
+
+<div align="center">
+  <img src="docs/images/grafana-detections.png" alt="The Detections table with numbered callouts: detection type, user, corporate identity, groups, what happened, and the incident link" width="900">
+</div>
+
+| # | Column | Where it comes from |
+| --- | --- | --- |
+| 1 | **Detection** | crash, hang, resource, network, permission or error, colored like the markers |
+| 2 | **User** | the macOS account that ran the app, resolved from the ref the Mac sent |
+| 3 | **Full name**, **Corporate user**, **Department** | the directory record for that account |
+| 4 | **Groups** | the account's primary group and its meaningful groups, then `+N more`; macOS service groups (`_…`, `com.apple.…`) are skipped |
+| 5 | **What happened** | the crash signature, hang duration, metric or dialog text |
+| 6 | **Incident** | click it to open the evidence chain, as in the reports table |
+
+`unknown user (ref 1a2b3c4d)` means the account isn't in the directory yet: add it with
+`PUT /v1/admin/directory` (see [backend/README.md](backend/README.md)). The Investigation reports table shows the
+same **User**, **Department** and **Groups** next to each root cause.
 
 Also useful:
 - **Explore** (compass icon) → **Loki**, for raw queries such as `{service_instance_id="ep-demo"}`. Add
@@ -280,6 +307,8 @@ scripts/demo_down.sh --wipe     # also deletes all demo data: a clean slate
 | `demo_up.sh` says a sensor is already running | `scripts/demo_down.sh` |
 | A report says `unknown`, and its probes show `429 probe budget exhausted` | The control plane allows 20 probes per endpoint per hour. For rehearsals, start with `IESO_PROBES_PER_ENDPOINT_HOUR=60 scripts/demo_up.sh`. |
 | A crash comes back as `no crash report` | macOS is throttling DemoApp's crash reports after many crashes; it eases over the day. |
+| Detections show `unknown user (ref …)` | The account isn't in the directory. `demo_up.sh` registers yours; for others, use `PUT /v1/admin/directory`. |
+| Detections show `no identity` | The sensor ran without `--identity-key`, so it sent no refs (by design). `demo_up.sh` passes it. |
 | A report doesn't appear | The watcher caps itself at 20 investigations per hour; incidents over the cap wait. Check with `cd backend && docker compose --profile watch logs investigator-watch`. |
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>

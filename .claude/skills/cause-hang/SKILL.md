@@ -31,6 +31,10 @@ detected, the report line and the Grafana links.
 - **Grafana:** a light-blue hang marker, and the main-thread stack in the evidence chain. The app recovers by itself
   after 30 s.
 
+- **Who was affected (FR-18):** the marker tooltip and the new row in the **Detections** table show your macOS
+  account, its groups and the demo department (Engineering). The Mac sent only HMAC refs; the control plane
+  resolved them from the directory that `demo_up.sh` filled.
+
 ## Notes
 - **Accessibility:** needs Accessibility for the app that runs the sensor.
 - **Sample budget:** the sensor takes at most 4 `sample` captures per hour. Past that, the hang has no stack and the

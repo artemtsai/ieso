@@ -15,8 +15,8 @@ Shortcut: `scripts/demo_up.sh` runs steps 0–2 (preflight, backend, sensor in t
 - [ ] **Docker:** Docker Desktop is running (`docker info`).
 - [ ] **Accessibility:** granted to the app running the commands (Terminal or VS Code), under System Settings →
   Privacy & Security → Accessibility. The hang probe and dialog capture need it.
-- [ ] **Certificates:** `backend/certs/out/` exists. If it doesn't, run `backend/certs/gen_certs.sh ep-demo` (it's
-  idempotent).
+- [ ] **Certificates:** `backend/certs/out/` exists, including `identity-hmac.key` (FR-18). If not, run
+  `backend/certs/gen_certs.sh ep-demo` (it's idempotent and keeps an existing identity key).
 - [ ] **Built:** `cmake --build --preset debug` and `demo-app/build.sh`.
 - [ ] **No stale sensor:** `pgrep -fl ieso-sensor` prints nothing. Two sensors with the same endpoint ID double
   every incident and compete for probe requests.
@@ -30,6 +30,10 @@ cd backend
 docker compose --profile netdemo --profile tools up -d --build
 docker compose --profile tools run --rm sim                      # import the simulated fleet (200 endpoints)
 docker compose exec -T control-plane python -c 'import urllib.request,json; urllib.request.urlopen(urllib.request.Request("http://localhost:8000/v1/admin/endpoints/ep-demo", method="PUT", headers={"Content-Type":"application/json"}, data=json.dumps({"simulated":False,"attributes":{"os_build":"25G83","hardware_model":"Mac15,6","arch":"arm64","proxy":"corpguard-swg 5.2","vpn":"none","dlp_extension":"none","edr_agent":"edr-agent 7.5","locale":"en_US","app_version":"1.4.2"}}).encode()))'
+python3 -c 'import json,subprocess,sys
+u=subprocess.check_output(["id","-un"],text=True).strip(); n=subprocess.run(["id","-F"],capture_output=True,text=True).stdout.strip()
+json.dump({"tenant":"tenant-demo","users":[{"macos_user":u,"full_name":n,"corp_user":u+"@corp.example","department":"Engineering","groups":subprocess.check_output(["id","-Gn"],text=True).split()}]},sys.stdout)' \
+  | docker compose exec -T control-plane python -c 'import sys,urllib.request; urllib.request.urlopen(urllib.request.Request("http://localhost:8000/v1/admin/directory", method="PUT", headers={"Content-Type":"application/json"}, data=sys.stdin.buffer.read()))'   # FR-18: this Mac's user in the directory
 docker compose --profile watch up -d investigator-watch          # optional: investigates every new incident
 cd ..
 ```
@@ -42,9 +46,10 @@ C=backend/certs/out
 ./build/debug/sensor/host/ieso-sensor --target DemoApp --data-dir /tmp/ieso-demo --log-level info \
   --endpoint-id ep-demo --tls-dir $C --backend https://localhost:4318 --control-plane https://localhost:8443 \
   --probe-key $C/probe-signing.pub.pem --app-backend https://app-backend:9443/health \
-  --demo-proxy http://localhost:8889 --app-backend-direct localhost:9443
+  --demo-proxy http://localhost:8889 --app-backend-direct localhost:9443 --identity-key $C/identity-hmac.key
 ```
-Wait for `backend reachable: online` and `collector TLSv1.3 / control plane TLSv1.3`.
+Wait for `backend reachable: online`, `collector TLSv1.3 / control plane TLSv1.3` and `identity stamping on`.
+Without `--identity-key` the sensor sends no user or group refs, and detections show `no identity`.
 
 ## 3. Faults (one per launch; `pkill -x DemoApp` before the next one)
 Shortcut: `/cause-crash`, `/cause-hang`, `/cause-leak`, `/cause-network`, `/cause-permission`, or `scripts/demo_fault.sh <fault>`.
@@ -65,11 +70,15 @@ The network fault needs all three extra arguments. Without them the app calls an
 - **Grafana** at http://localhost:3000 (no login). Open "Ieso - endpoint timeline" and pick `ep-demo`.
   - **Metric charts:** colored incident markers. Purple is network, yellow is permission, red is crash, light blue is
     hang, dark orange is resource.
+  - **Marker tooltips:** what happened, plus who was affected: account, groups, department (FR-18).
+  - **Detections table:** one row per detection with user, full name, corporate user, department and groups.
+    `unknown user (ref …)` means the account isn't in the directory.
   - **Investigation reports table:**
-    - root cause and confidence colors;
+    - root cause and confidence colors, plus the same User, Department and Groups;
     - click an **Incident** or **Root cause** for its evidence chain;
     - click a **Reasoner** for the round-by-round trace with Claude's thinking summaries.
-  - **Incidents and sanitized events:** what left the Mac. No user names, home paths or IP addresses.
+  - **Incidents and sanitized events:** what left the Mac. No user names, home paths or IP addresses; identity
+    only as HMAC refs (`user_ref`, `group_refs`).
 - **Control plane over mTLS:**
   ```sh
   C=backend/certs/out; curl -s --cacert $C/ca.pem --cert-type P12 --cert $C/endpoint.p12:ieso \

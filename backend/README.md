@@ -13,11 +13,11 @@ scripts/e2e_backend.sh                  # sensor -> backend end to end: crash, h
 | --- | --- | --- |
 | `otel-collector` | OTLP/HTTP ingress, **TLS 1.3 + mTLS** (client cert must chain to our CA) → Prometheus + Loki | 4318; health 13133 (TLS 1.3 + mTLS) |
 | `ingress` (nginx) | **TLS 1.3-only mTLS** termination for the control plane; forwards the verified cert CN/O | 8443 |
-| `control-plane` | FastAPI: incident index (SQLite, dedupe by event id), sanitized bundle store | internal 8000 |
+| `control-plane` | FastAPI: incident index (SQLite, dedupe by event id), sanitized bundle store, identity directory (FR-18) | internal 8000 |
 | `object-store` | S3-compatible bundle storage (SeaweedFS) | internal |
 | `prometheus` | metrics via native OTLP receiver | 9090 |
 | `loki` | logs/events via native OTLP; `service_instance_id` label, `event_type` structured metadata | 3100 |
-| `grafana` | dashboard "Ieso - endpoint timeline": endpoint telemetry, incidents, investigation reports + evidence chain (anonymous admin, demo only) | 3000 |
+| `grafana` | dashboard "Ieso - endpoint timeline": endpoint telemetry, incident markers and the Detections table with who was affected, investigation reports + evidence chain (anonymous admin, demo only) | 3000 |
 
 Control plane API (all calls through the mTLS ingress):
 
@@ -28,6 +28,25 @@ Control plane API (all calls through the mTLS ingress):
 | `GET /v1/incidents?endpoint=&kind=&signature=` | Incident index (FR-17) |
 | `GET /v1/incidents/{id}` / `.../bundle` | Incident details / bundle download |
 | `GET /v1/stats` | Accepted / duplicate counters (at-least-once delivery check) |
+
+Internal admin API (backend network only; the ingress answers 403), for FR-18:
+
+| Endpoint | Purpose |
+| --- | --- |
+| `PUT /v1/admin/directory` | Import people: `{"tenant": "tenant-demo", "users": [{"macos_user", "full_name", "corp_user", "department", "groups": [...]}]}`. The control plane computes the refs with the tenant key. |
+| `GET /v1/admin/directory/resolve?user_ref=&group_refs=` | Resolve refs to a person (for checks and tests) |
+
+**Who was affected (FR-18).**
+- **What the Mac sends:** detections carry `user_ref` and `group_refs`, tenant-keyed HMAC refs computed by the
+  sensor's PII filter. No names leave the Mac.
+- **The key:** `IDENTITY_KEY` (`/certs/identity-hmac.key`, from `gen_certs.sh`; format `tenant=` + `key=<hex>`) is
+  the same key the sensor gets with `--identity-key`.
+- **Detection lines:** for each new crash, hang, resource anomaly or error dialog, the control plane resolves the
+  refs from the `directory` table and pushes one line to Loki:
+  `{service_name="ieso-detections"}`, `event_type="com.ieso.Detection"`, with a `category` label and user, full
+  name, corporate user, department and groups in the JSON line. Retried deliveries add no second line.
+- **What isn't sent:** identity is stripped from `/v1/admin/fleet`, so the investigator never sees it.
+- **Without the key:** with no `IDENTITY_KEY`, the directory API answers 503 and detections show `no identity`.
 
 Notes:
 - **Transport scope:** the TLS 1.3 + mTLS rule covers every hop between endpoint and backend. Grafana, Prometheus

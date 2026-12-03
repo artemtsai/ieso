@@ -16,6 +16,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "ieso/core/actor.hpp"
 #include "ieso/core/capture_budget.hpp"
@@ -50,6 +51,7 @@ struct DiagnosticsOptions {
   std::chrono::milliseconds tick{250};                              ///< Revert / pending-incident check period.
   std::chrono::milliseconds incident_settle{250};                   ///< Delay before freezing (see on_incident).
   std::string redaction_salt = "ieso";                            ///< IP-hash salt for the sanitized copy.
+  std::vector<std::string> redaction_names;                         ///< Local account names scrubbed from the copy.
   std::filesystem::path checkpoint_file;                            ///< Flight-recorder checkpoint (NFR-11); empty = off.
   std::chrono::milliseconds checkpoint_period{60000};               ///< Checkpoint cadence (max history lost).
   std::shared_ptr<const IProbeVerifier> probe_verifier;             ///< Pinned control-plane key; empty = refuse all.

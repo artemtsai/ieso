@@ -19,6 +19,7 @@ in an `IEventSource` thread with a stop flag and bounded waits. C objects are ow
 | App logs | `/usr/bin/log stream --style ndjson --level debug --predicate 'process == "<app>" OR (process == "tccd" AND eventMessage CONTAINS "<app>")'` | `actors/log_collector` | none |
 | Log escalation | `/usr/bin/log config --subsystem <s> --mode level:debug` and `--reset` | `macos_diagnostics_platform` | **root** |
 | Stacks | `/usr/bin/sample <pid> <seconds>` | `macos_diagnostics_platform::capture_stacks` | same user (root for others) |
+| Process owner (FR-18) | `proc_pidinfo(PROC_PIDTBSDINFO)` → `pbi_uid`; `getpwuid_r`; `getgrouplist` + `getgrgid_r` | `platform/macos/macos_identity_source`, used only by `pii_filter` | none |
 
 ## Pitfalls already hit (keep these behaviours)
 - **`.ips` files appear before they're complete.** ReportCrash writes them in stages. A parse that returns
@@ -62,6 +63,17 @@ in an `IEventSource` thread with a stop flag and bounded waits. C objects are ow
   `CURLOPT_CONNECT_TO`.
 - **TCC denials show up in `tccd` log lines,** not in the app's own logs. That's why the log predicate includes
   `tccd` messages that mention the app.
+- **The process owner is PII.** Only the PII filter calls `MacosIdentitySource`, and it hashes the account and group
+  names into HMAC refs immediately. Never post them in an event, put them in a field, or trace them. Trace only the
+  refs.
+- **`getgrouplist` is bounded and may truncate.** It returns -1 when the buffer is too small but still fills it. The
+  source keeps at most 64 groups, primary group first. On a directory-bound Mac the lookups can take a moment, which
+  is why they run once per target launch, not per event.
+- **Keep the owner after the target exits.** The crash report arrives after `NOTE_EXIT`, so the PII filter keeps the
+  refs until the next launch. Test: `PiiFilterIdentity.CrashAfterExitKeepsIdentity`.
+- **User names hide in unusual paths.** For example, a temp path encodes `/Users/<name>/` as `-Users-<name>-`. The
+  redactor scrubs the known account names (the sensor's own, and the target owner's) wherever they appear as whole
+  words.
 
 ## Permissions in production (DESIGN §2, privilege tiers)
 An MDM PPPC profile grants Accessibility (and FDA if a probe needs it) to the sensor binary silently. In the demo,

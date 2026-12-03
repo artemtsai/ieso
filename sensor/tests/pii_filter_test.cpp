@@ -151,3 +151,141 @@ TEST(PiiFilter, SubscribesOnlyToEgressTypes) {
     if (s.type == "ConfigurationUpdated" || s.type == "ProbeRequested") EXPECT_EQ(s.subscribers, 0u);
   }
 }
+
+namespace {
+/// @brief Identity source that always answers with one fixed account (and counts lookups).
+class FakeIdentity final : public IIdentitySource {
+ public:
+  /// @copydoc IIdentitySource::resolve
+  SRESULT resolve(std::int64_t pid, ProcessIdentity& out) override {
+    ++calls;
+    if (pid == 0) return SRESULT::NotFound;
+    out.uid = 501;
+    out.user = "jsmith";
+    out.groups = {"staff", "admin", "CORP\\Finance"};
+    return SRESULT::Ok;
+  }
+  int calls = 0;  ///< Number of resolve() calls.
+};
+
+/// @brief Identity stamping with the shared demo vector key and @p src.
+IdentityStamping stamping(std::shared_ptr<IIdentitySource> src) {
+  IdentityStamping s;
+  s.source = std::move(src);
+  EXPECT_EQ(parse_identity_key("tenant=tenant-demo\nkey=00112233445566778899aabbccddeeff"
+                               "00112233445566778899aabbccddeeff\n",
+                               s.key),
+            SRESULT::Ok);
+  return s;
+}
+
+/// @brief A TargetLifecycle event. @param[in] f Factory. @param[in] phase Phase. @param[in] pid Pid.
+std::shared_ptr<TargetLifecycle> lifecycle(EventFactory& f, const char* phase, std::int64_t pid) {
+  std::shared_ptr<TargetLifecycle> ev;
+  EXPECT_EQ(f.make<TargetLifecycle>(ev), SRESULT::Ok);
+  ev->phase = phase;
+  ev->pid = pid;
+  return ev;
+}
+}  // namespace
+
+/// FR-18: after a launch, every incident envelope carries the owner's refs, never the names.
+TEST(PiiFilterIdentity, IncidentsCarryRefsNotNames) {
+  Rig rig;
+  auto src = std::make_shared<FakeIdentity>();
+  PiiFilter f(rig.bus, rig.factory, Redactor("salt"), stamping(src));
+  bool on = false;
+  ASSERT_EQ(f.identity_enabled(on), SRESULT::Ok);
+  EXPECT_TRUE(on);
+  auto launch = lifecycle(rig.factory, "launch", 42);
+  ASSERT_EQ(f.observe(*launch), SRESULT::Ok);
+  EXPECT_EQ(src->calls, 1);
+
+  std::shared_ptr<ProcessHangDetected> hang;
+  ASSERT_EQ(rig.factory.make<ProcessHangDetected>(hang), SRESULT::Ok);
+  std::shared_ptr<CloudEventSanitized> env;
+  ASSERT_EQ(f.sanitize(*hang, env), SRESULT::Ok);
+  EXPECT_NE(env->data_json.find(R"("user_ref":"2e7a9687eb32cef8c478d47a8ff13341")"), std::string::npos);
+  EXPECT_NE(env->data_json.find("0156397ccf2c83073b95b8bcc7025769"), std::string::npos);  // group "staff"
+
+  std::shared_ptr<CloudEventSanitized> life_env;
+  ASSERT_EQ(f.sanitize(*launch, life_env), SRESULT::Ok);
+  EXPECT_NE(life_env->data_json.find("user_ref"), std::string::npos);  // launch carries it too
+
+  // Routine telemetry stays identity-free.
+  std::shared_ptr<TelemetrySnapshotCaptured> snap;
+  ASSERT_EQ(rig.factory.make<TelemetrySnapshotCaptured>(snap), SRESULT::Ok);
+  std::shared_ptr<CloudEventSanitized> snap_env;
+  ASSERT_EQ(f.sanitize(*snap, snap_env), SRESULT::Ok);
+  EXPECT_EQ(snap_env->data_json.find("user_ref"), std::string::npos);
+
+  for (const auto* e : {env.get(), life_env.get(), snap_env.get()}) {
+    std::string json;
+    ASSERT_EQ(e->to_json(json), SRESULT::Ok);
+    EXPECT_EQ(json.find("jsmith"), std::string::npos);
+    EXPECT_EQ(json.find("staff"), std::string::npos);
+    EXPECT_EQ(json.find("Finance"), std::string::npos);
+  }
+}
+
+/// The refs survive the target's exit: the crash report arrives after the exit event.
+TEST(PiiFilterIdentity, CrashAfterExitKeepsIdentity) {
+  Rig rig;
+  PiiFilter f(rig.bus, rig.factory, Redactor("salt"), stamping(std::make_shared<FakeIdentity>()));
+  ASSERT_EQ(f.observe(*lifecycle(rig.factory, "launch", 42)), SRESULT::Ok);
+  ASSERT_EQ(f.observe(*lifecycle(rig.factory, "exit", 42)), SRESULT::Ok);
+  std::shared_ptr<ProcessCrashDetected> crash;
+  ASSERT_EQ(rig.factory.make<ProcessCrashDetected>(crash), SRESULT::Ok);
+  std::shared_ptr<CloudEventSanitized> env;
+  ASSERT_EQ(f.sanitize(*crash, env), SRESULT::Ok);
+  EXPECT_NE(env->data_json.find("2e7a9687eb32cef8c478d47a8ff13341"), std::string::npos);
+}
+
+/// Fails closed: without a key (or when the owner cannot be resolved) no identity fields are added.
+TEST(PiiFilterIdentity, NoKeyOrUnresolvedMeansNoFields) {
+  Rig rig;
+  auto src = std::make_shared<FakeIdentity>();
+  IdentityStamping no_key;
+  no_key.source = src;
+  PiiFilter off(rig.bus, rig.factory, Redactor("salt"), no_key);
+  bool on = true;
+  ASSERT_EQ(off.identity_enabled(on), SRESULT::Ok);
+  EXPECT_FALSE(on);
+  ASSERT_EQ(off.observe(*lifecycle(rig.factory, "launch", 42)), SRESULT::Ok);
+  EXPECT_EQ(src->calls, 0);  // never even looked up
+
+  PiiFilter unresolved(rig.bus, rig.factory, Redactor("salt"), stamping(src));
+  ASSERT_EQ(unresolved.observe(*lifecycle(rig.factory, "launch", 0)), SRESULT::Ok);  // NotFound from the fake
+
+  std::shared_ptr<ProcessHangDetected> hang;
+  ASSERT_EQ(rig.factory.make<ProcessHangDetected>(hang), SRESULT::Ok);
+  for (PiiFilter* f : {&off, &unresolved}) {
+    std::shared_ptr<CloudEventSanitized> env;
+    ASSERT_EQ(f->sanitize(*hang, env), SRESULT::Ok);
+    EXPECT_EQ(env->data_json.find("user_ref"), std::string::npos);
+  }
+}
+
+/// Known account names are scrubbed anywhere as whole words (e.g. an encoded "-Users-<name>-" temp path).
+TEST(Redactor, KnownNamesAnywhere) {
+  Redactor r("salt", {"jsmith", "ab"});
+  std::string out;
+  ASSERT_EQ(r.redact("/private/tmp/x/-Users-JSmith-Workspace-app/b.json by jsmith.", out), SRESULT::Ok);
+  EXPECT_EQ(out, "/private/tmp/x/-Users-<user>-Workspace-app/b.json by <user>.");
+  ASSERT_EQ(r.redact("jsmithers and lab tab", out), SRESULT::Ok);
+  EXPECT_EQ(out, "jsmithers and lab tab");  // not a whole word; 2-char names are ignored
+}
+
+/// The target owner's name, learned at launch, is scrubbed from every string the filter sanitizes.
+TEST(PiiFilterIdentity, OwnerNameScrubbedEverywhere) {
+  Rig rig;
+  PiiFilter f(rig.bus, rig.factory, Redactor("salt"), stamping(std::make_shared<FakeIdentity>()));
+  ASSERT_EQ(f.observe(*lifecycle(rig.factory, "launch", 42)), SRESULT::Ok);
+  std::shared_ptr<IncidentBundleReady> ev;
+  ASSERT_EQ(rig.factory.make<IncidentBundleReady>(ev), SRESULT::Ok);
+  ev->bundle_path = "/private/tmp/c/-Users-jsmith-Workspace/incidents/x.json";
+  std::shared_ptr<CloudEventSanitized> env;
+  ASSERT_EQ(f.sanitize(*ev, env), SRESULT::Ok);
+  EXPECT_EQ(env->data_json.find("jsmith"), std::string::npos);
+  EXPECT_NE(env->data_json.find("-Users-<user>-Workspace"), std::string::npos);
+}

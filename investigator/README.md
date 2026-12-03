@@ -55,7 +55,9 @@ docker compose --profile watch up -d investigator-watch                      # a
 - **Fallback:** an API error, a refusal, truncation or invalid output falls back to the rule reasoner for that
   round, and the report says so (`claude (...) with rule fallback`).
 - **What Claude sees:** only sanitized data that already passed the endpoint's PII filter: the incident, the fleet
-  statistics and the probe facts.
+  statistics and the probe facts. Identity is excluded: `_incident_view()` drops the FR-18 `user_ref` /
+  `group_refs`, and the control plane strips them from the fleet view, so neither the context nor a replay recording
+  ever holds who was affected.
 - **The key:** it's read from the `ANTHROPIC_API_KEY` environment variable only, through your shell or through
   `backend/.env`, which is gitignored (copy `backend/.env.example`). It's never logged, printed or written to a
   recording. `doctor` reports only whether it is set.

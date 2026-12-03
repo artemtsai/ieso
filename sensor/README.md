@@ -30,7 +30,8 @@ The self-test runs the whole core end to end:
 3. The network comes up. The spool replays the envelope, rate-limited, and the stub delivers it.
 4. The ack deletes the record from disk.
 
-The delivered CloudEvent is traced with user name, email and IP redacted.
+The delivered CloudEvent is traced with user name, email and IP redacted. With `--identity-key FILE`, the self-test
+also validates the FR-18 key file and prints whether identity stamping is on.
 
 ## `sensor/core` at a glance
 
@@ -42,7 +43,8 @@ The delivered CloudEvent is traced with user name, email and IP redacted.
 | `pools.hpp`, `event_factory.hpp` | Capped `std::pmr` pool for events (the only raw-memory code), header filling | §3 "Memory pooling" |
 | `sensor/ontology/events.hpp` | Events ontology in one header: primitives, every event with class/overflow/egress traits, passkey-protected CloudEvents envelope, `AllEvents` | §7, §9.6 |
 | `ring.hpp` | Flight recorder: hot 5 s@100 ms, warm 10 min@1 s, cold 24 h of 1-min min/max/avg; per-pid samples; warm/cold checkpointed (`<data-dir>/recorder.ckpt`, every 60 s + on stop) and restored with a gap marker | §9.3, NFR-11 |
-| `redactor.hpp` | Edge redaction (home paths, emails, IPs hashed, secrets, free-text truncation) | §9.6, NFR-7 |
+| `redactor.hpp` | Edge redaction (home paths, emails, IPs hashed, secrets, free-text truncation, known account names anywhere as whole words) | §9.6, NFR-7 |
+| `hmac.hpp`, `identity_source.hpp` | HMAC-SHA256 (RFC 4231-tested); `IIdentitySource` (who runs the target), the identity key file, and the pseudonymous `user_ref` / `group_ref` | §9.6, FR-18 |
 | `spool.hpp`, `flow_control.hpp`, `codec.hpp` | Crash-safe disk spool: priority drain, idempotent re-spool, size cap that evicts routine records first, TTL purge, CRC check; token bucket + full-jitter backoff | §9.7, FR-8 |
 | `capture_budget.hpp` | Observer-effect budget: ≤ 1 capture per incident, ≤ 4 per hour | NFR-4 |
 
@@ -50,7 +52,7 @@ The delivered CloudEvent is traced with user name, email and IP redacted.
 
 | Actor folder | Mechanism | Emits |
 | --- | --- | --- |
-| `pii_filter/` | subscribes only to egress-eligible types; redacts and wraps in CloudEvents (passkey) | `CloudEventSanitized` |
+| `pii_filter/` | subscribes only to egress-eligible types; redacts and wraps in CloudEvents (passkey); with an identity key, resolves the target's owner on each launch and stamps `user_ref` / `group_refs` on incidents (FR-18) | `CloudEventSanitized` |
 | `spooler/` | disk spool, priority drain, token bucket, full-jitter backoff, spill sink | `SpoolStorageUpdated`, replayed envelopes |
 | `cloud_client/` | libcurl, **TLS 1.3 only** + mTLS (pinned local CA + PKCS#12 identity), OTLP/HTTP JSON batches, control-plane index, bundle upload, health probe | `TelemetryDelivered`, `SpooledEvent`, `NetworkStatusChanged` |
 | `outbox/` | offline/dev fallback when no `--backend`: NDJSON file + ack | `TelemetryDelivered` |
@@ -61,7 +63,19 @@ The delivered CloudEvent is traced with user name, email and IP redacted.
 | `anomaly/` | 3 probe timeouts in a row, RSS slope, absolute limits, crash loop | `ProcessHangDetected`, `ResourceAnomalyDetected`, `DiagnosticEscalationRequested` |
 | `diagnostics/` | freeze rings, budgeted `sample`, `log config` with auto-revert, bundle + SHA-256 | `IncidentBundleReady` |
 
-macOS OS helpers live in `sensor/platform/macos`: `proc_info`, `subprocess`, `cf_ref`, `macos_diagnostics_platform`.
+macOS OS helpers live in `sensor/platform/macos`: `proc_info`, `subprocess`, `cf_ref`, `macos_diagnostics_platform`,
+`macos_identity_source`.
+
+**Identity stamping (FR-18).**
+- **Turning it on:** `--identity-key backend/certs/out/identity-hmac.key` (`tenant=` + `key=<hex>`). The
+  `scripts/demo_up.sh` script passes it.
+- **What happens:** on each target launch, the PII filter resolves the process owner through
+  `MacosIdentitySource`. It keeps only `HMAC-SHA256(key, tenant|user|name)` and the group refs.
+- **Where the refs go:** every incident envelope carries them, and they survive the target's exit, since the crash
+  report comes later.
+- **What never leaves:** raw names never leave the filter. They're only used to scrub the owner's name from any
+  string.
+- **Without the flag:** no identity fields are sent at all.
 
 All tests live flat in `sensor/tests/`: `ieso_tests` covers the portable core and actors and also builds on Linux;
 `ieso_macos_tests` covers the macOS helpers and actors.

@@ -76,10 +76,14 @@ def guard(decision: dict, kind: str, crash: dict, hang: dict) -> str:
     return note
 
 
+IDENTITY_FIELDS = ("user_ref", "group_refs")  # FR-18: who ran the app is for people, never for the reasoner
+
+
 def _incident_view(incident: dict) -> dict:
-    """The incident as the reasoner sees it: sanitized fields only."""
+    """The incident as the reasoner sees it: sanitized fields only, without identity refs (FR-18)."""
+    data = {k: v for k, v in (incident.get("data") or {}).items() if k not in IDENTITY_FIELDS}
     return {"id": incident["id"], "type": incident["type"], "time": incident.get("time", ""),
-            "endpoint": incident["endpoint"], "data": incident.get("data", {})}
+            "endpoint": incident["endpoint"], "data": data}
 
 
 def wait_for(cp: ControlPlane, request_id: str, timeout_s: float, poll_s: float = 1.0) -> dict:

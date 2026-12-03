@@ -9,6 +9,8 @@ add_library(ieso_core STATIC
   ../ontology/events.cpp   # events ontology (sensor/ontology): compiled into core, which the bus depends on
   src/flight_recorder.cpp
   src/flow_control.cpp
+  src/hmac.cpp
+  src/identity.cpp
   src/ips_parser.cpp
   src/json.cpp
   src/json_reader.cpp

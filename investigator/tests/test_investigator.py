@@ -169,3 +169,23 @@ def test_policy_rejects_network_blame_for_a_hang_without_network_frames():
 def test_hang_without_a_sample_stays_unknown():
     report = investigate(_hang_cp(with_sample=False), "ep-demo-hang-1", RuleReasoner(), log=quiet, bundle_wait_s=0)
     assert report["root_cause"] == "unknown" and report["hang_dump"] is None
+
+
+def test_reasoner_context_never_contains_identity(cp):
+    """FR-18: the user/group refs a detection carries are for people in Grafana, never for the reasoner."""
+    for ep in cp.fleet_data:
+        if ep["id"] == "ep-demo":
+            ep["incidents"][0]["data"].update(user_ref="2e7a9687eb32cef8c478d47a8ff13341",
+                                               group_refs="0156397ccf2c83073b95b8bcc7025769")
+    seen: list[dict] = []
+
+    class Spy(RuleReasoner):
+        def decide(self, context: dict) -> dict:
+            seen.append(context)
+            return super().decide(context)
+
+    investigate(cp, "ep-demo-net-1", Spy(), log=quiet)
+    assert seen
+    for ctx in seen:
+        text = __import__("json").dumps(ctx)
+        assert "user_ref" not in text and "group_refs" not in text and "2e7a9687" not in text

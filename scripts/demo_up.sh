@@ -43,7 +43,8 @@ fi
 echo "    sensor: $SENSOR"
 [ -d "$APP" ] || "$ROOT/demo-app/build.sh" >/dev/null || die "DemoApp build failed"
 echo "    DemoApp: $APP"
-[ -f "$CERTS/endpoint.p12" ] && [ -f "$CERTS/probe-signing.pub.pem" ] || "$ROOT/backend/certs/gen_certs.sh" "$EP" >/dev/null || die "certificate generation failed"
+[ -f "$CERTS/endpoint.p12" ] && [ -f "$CERTS/probe-signing.pub.pem" ] && [ -f "$CERTS/identity-hmac.key" ] \
+  || "$ROOT/backend/certs/gen_certs.sh" "$EP" >/dev/null || die "certificate generation failed"
 echo "    certificates: $CERTS"
 echo "    reminder: the app running this script needs Accessibility (System Settings > Privacy & Security >"
 echo "    Accessibility) for hang and dialog detection."
@@ -62,6 +63,16 @@ step "Fleet: 200 simulated endpoints + this Mac"
 "${COMPOSE[@]}" exec -T control-plane python -c 'import urllib.request,json; urllib.request.urlopen(urllib.request.Request("http://localhost:8000/v1/admin/endpoints/ep-demo", method="PUT", headers={"Content-Type":"application/json"}, data=json.dumps({"simulated":False,"attributes":{"os_build":"25G83","hardware_model":"Mac15,6","arch":"arm64","proxy":"corpguard-swg 5.2","vpn":"none","dlp_extension":"none","edr_agent":"edr-agent 7.5","locale":"en_US","app_version":"1.4.2"}}).encode()))' \
   || die "could not register ep-demo in the inventory"
 echo "    ep-demo registered (stand-in for the MDM/EDR inventory: behind the CorpGuard proxy)"
+# FR-18 directory (stand-in for the HR/MDM directory feed): this Mac's account, its real groups, and a fictional
+# corporate identity. Plaintext goes only to the local control plane, which computes the refs with the tenant key.
+python3 -c 'import json,subprocess,sys
+u=subprocess.check_output(["id","-un"],text=True).strip()
+n=subprocess.run(["id","-F"],capture_output=True,text=True).stdout.strip()
+g=subprocess.check_output(["id","-Gn"],text=True).split()
+json.dump({"tenant":"tenant-demo","users":[{"macos_user":u,"full_name":n,"corp_user":u+"@corp.example","department":"Engineering","groups":g}]},sys.stdout)' \
+  | "${COMPOSE[@]}" exec -T control-plane python -c 'import sys,urllib.request; print(urllib.request.urlopen(urllib.request.Request("http://localhost:8000/v1/admin/directory", method="PUT", headers={"Content-Type":"application/json"}, data=sys.stdin.buffer.read())).read().decode())' \
+  >/dev/null || die "could not register this Mac's user in the directory"
+echo "    $(id -un) registered in the directory (department Engineering): detections show who was affected"
 
 # ---- 4. sensor, in the background
 step "Sensor"
@@ -69,7 +80,8 @@ mkdir -p "$DATA"
 nohup "$SENSOR" --target DemoApp --data-dir "$DATA" --log-level info --endpoint-id "$EP" --tls-dir "$CERTS" \
   --backend https://localhost:4318 --control-plane https://localhost:8443 \
   --probe-key "$CERTS/probe-signing.pub.pem" --app-backend https://app-backend:9443/health \
-  --demo-proxy http://localhost:8889 --app-backend-direct localhost:9443 >"$DATA/sensor.log" 2>&1 &
+  --demo-proxy http://localhost:8889 --app-backend-direct localhost:9443 \
+  --identity-key "$CERTS/identity-hmac.key" >"$DATA/sensor.log" 2>&1 &
 echo $! >"$DATA/sensor.pid"
 for _ in $(seq 1 30); do grep -q "backend reachable: online" "$DATA/sensor.log" 2>/dev/null && break; sleep 1; done
 if ! grep -q "backend reachable: online" "$DATA/sensor.log"; then
