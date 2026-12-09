@@ -258,7 +258,7 @@ login is needed.
 | 7 | **Detections** table | One row per detection, with the person who was running the app (see below). |
 | 8 | **Incident** column | Click it to open that incident's **evidence chain**, full screen. Press **Esc** to come back. |
 | 9 | **Root cause**, colored by cause | Same click as 8. |
-| 10 | **User**, **Department** | Who was affected by the incident this report explains. |
+| 10 | **User** | Who was affected by the incident this report explains. |
 | 11 | **Confidence** | Green at 80% or higher, orange from 50%, red below. |
 | 12 | **Reasoner** | Click it to open the round-by-round **reasoning trace**. Press **Esc** to come back. |
 | 13 | **Fleet impact** | The attribute the affected endpoints share, its lift, and how many more endpoints are at risk. |
@@ -299,16 +299,16 @@ The **Detections** table (7) lists every detection on the endpoint with the pers
 | --- | --- | --- |
 | 1 | **Detection** | crash, hang, resource, network, permission or error, colored like the markers |
 | 2 | **User** | the macOS account that ran the app, resolved from the ref the Mac sent |
-| 3 | **Full name**, **Corporate user**, **Department** | the directory record for that account |
+| 3 | **Full name**, **Corporate user** | the directory record for that account |
 | 4 | **What happened** | the crash signature, hang duration, metric or dialog text |
 | 5 | **Incident** | click it to open the evidence chain, as in the reports table |
 
-Groups aren't a table column, to keep rows short. They're still resolved: hover over a marker to see them in its
+Groups and department aren't table columns, to keep rows short. They're still resolved: hover over a marker to see them in its
 tooltip, or open a row's raw line with Grafana's *Inspect*.
 
 `unknown user (ref 1a2b3c4d)` means the account isn't in the directory yet: add it with
 `PUT /v1/admin/directory` (see [backend/README.md](backend/README.md)). The Investigation reports table shows the
-same **User** and **Department** next to each root cause.
+same **User** next to each root cause.
 
 Also useful:
 - **Explore** (compass icon) → **Loki**, for raw queries such as `{service_instance_id="ep-demo"}`. Add

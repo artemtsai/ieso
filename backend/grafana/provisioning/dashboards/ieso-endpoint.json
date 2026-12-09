@@ -2,7 +2,7 @@
   "uid": "ieso-endpoint",
   "title": "Ieso - endpoint timeline",
   "schemaVersion": 39,
-  "version": 12,
+  "version": 18,
   "time": {
     "from": "now-30m",
     "to": "now"
@@ -252,7 +252,8 @@
               "service_instance_id": true,
               "event_type": true,
               "groups_all": true,
-              "groups": true
+              "groups": true,
+              "department": true
             },
             "indexByName": {
               "Time": 0,
@@ -260,7 +261,6 @@
               "user": 2,
               "full_name": 3,
               "corp_user": 4,
-              "department": 5,
               "summary": 7,
               "incident_id": 8
             },
@@ -432,18 +432,6 @@
                 "value": 230
               }
             ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Department"
-            },
-            "properties": [
-              {
-                "id": "custom.width",
-                "value": 130
-              }
-            ]
           }
         ]
       },
@@ -466,7 +454,7 @@
         "type": "loki",
         "uid": "loki"
       },
-      "description": "One row per report, with the affected user and department (FR-18). Click an incident or root cause to open its evidence chain, or a reasoner to open the round-by-round reasoning trace. Pushed to Loki by the control plane when the report is stored. Colors match the incident markers on the charts: purple network/TLS, yellow permission, red crash/app bug, light blue hang/OS regression, dark orange resource, gray unknown.",
+      "description": "One row per report, with the affected user (FR-18). Click an incident or root cause to open its evidence chain, or a reasoner to open the round-by-round reasoning trace. Pushed to Loki by the control plane when the report is stored. Colors match the incident markers on the charts: purple network/TLS, yellow permission, red crash/app bug, light blue hang/OS regression, dark orange resource, gray unknown.",
       "gridPos": {
         "x": 0,
         "y": 18,
@@ -514,7 +502,8 @@
               "crash_text": true,
               "hang_text": true,
               "groups_all": true,
-              "groups": true
+              "groups": true,
+              "department": true
             },
             "indexByName": {
               "Time": 0,
@@ -525,8 +514,7 @@
               "fleet": 8,
               "probes": 9,
               "rounds": 10,
-              "user": 3,
-              "department": 4
+              "user": 3
             },
             "renameByName": {
               "incident_id": "Incident",

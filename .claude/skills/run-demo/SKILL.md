@@ -75,13 +75,13 @@ The network fault needs all three extra arguments. Without them the app calls an
   - **Metric charts:** colored incident markers. Purple is network, yellow is permission, red is crash, light blue is
     hang, dark orange is resource.
   - **Marker tooltips:** what happened, plus who was affected: account, groups, department (FR-18).
-  - **Detections table:** one row per detection with user, full name, corporate user and department (groups show
-    in the marker tooltips).
+  - **Detections table:** one row per detection with user, full name and corporate user (groups and department
+    show in the marker tooltips and the evidence panel).
     Green *Data Protection* rows are watched-file accesses (FR-19, `/cause-file`) and blue *Behavior* rows are robot actions (FR-20,
     `/cause-behavior`), both from the Robot window's *Data Protection* and *Behavior* groups.
     `unknown user (ref …)` means the account isn't in the directory.
   - **Investigation reports table:**
-    - root cause and confidence colors, plus the same User and Department;
+    - root cause and confidence colors, plus the same User;
     - click an **Incident** or **Root cause** for its evidence chain;
     - click a **Reasoner** for the round-by-round trace with Claude's thinking summaries.
   - **Incidents and sanitized events:** what left the Mac. No user names, home paths or IP addresses; identity
