@@ -36,11 +36,12 @@ INCIDENT_TYPES = {
     "com.ieso.ProbeResultReady": "probe_result",
     "com.ieso.FileAccessObserved": "file_access",  # FR-19: a process touched a watched file
     "com.ieso.BehaviorObserved": "behavior",       # FR-20: the app reported a device behavior (robot turn)
+    "com.ieso.PowerAnomalyDetected": "power",      # all-process mode: sustained CPU / energy per process
 }
 
 
 # Detections shown in Grafana with the user and group (FR-18); bundles and probe results are not detections.
-DETECTION_KINDS = {"hang", "crash", "resource", "user_visible_error", "file_access", "behavior"}
+DETECTION_KINDS = {"hang", "crash", "resource", "user_visible_error", "file_access", "behavior", "power"}
 IDENTITY_FIELDS = ("user_ref", "group_refs")
 # Well-known macOS groups, pre-resolved for every tenant so local memberships show by name without an import.
 WELL_KNOWN_GROUPS = ["staff", "admin", "everyone", "localaccounts", "wheel", "_developer", "_lpadmin", "_lpoperator",
@@ -102,6 +103,8 @@ def detection_category(kind: str, data: dict) -> str:
         return "file"
     if kind == "behavior":
         return "behavior"
+    if kind == "power":
+        return "power"
     if kind != "user_visible_error":
         return kind
     text = f"{data.get('window_title', '')} {data.get('dialog_text', '')}"
@@ -112,6 +115,23 @@ def detection_category(kind: str, data: dict) -> str:
 
 def detection_summary(kind: str, data: dict) -> str:
     """One-line description of a detection, as the Grafana markers show it."""
+    text = _summary(kind, data)
+    proc = data.get("process") or ""
+    if data.get("scope") == "system" and proc and kind != "power" and not text.startswith(proc):
+        text = f"{proc}: {text}"  # all-process mode: say which process
+    return text
+
+
+def _summary(kind: str, data: dict) -> str:
+    if kind == "power":
+        proc = data.get("process") or "a process"
+        if data.get("phase") == "ended":
+            mins = max(1, round(int(data.get("duration_s") or 0) / 60))
+            return f"{proc} back to normal after ~{mins} min"
+        watts = float(data.get("energy_mw") or 0) / 1000
+        extra = (", on battery" if data.get("on_battery") else "") + (f", ~{watts:.1f} W" if watts > 0 else "")
+        return (f"{proc} {float(data.get('cpu_pct_avg') or 0):.0f}% CPU for {int(data.get('window_s') or 0)} s "
+                f"(peak {float(data.get('cpu_pct_peak') or 0):.0f}%{extra})")
     if kind == "crash":
         return data.get("signature") or f"{data.get('exception_type', '')} {data.get('signal', '')}".strip()
     if kind == "hang":
@@ -564,6 +584,8 @@ def create_app(index: Index, store: BundleStore, signer: Optional[ProbeSigner] =
         ident = index.resolve_identity(who.tenant, data.get("user_ref", ""), data.get("group_refs", ""))
         publish({"incident_id": ev["id"], "endpoint": who.endpoint, "type": ev["type"], "kind": kind,
                  "category": detection_category(kind, data), "time": ev.get("time", ""),
+                 "process": data.get("process") or ("" if data.get("scope") == "system" else "watched app"),
+                 "scope": "system" if kind == "power" else (data.get("scope") or "target"),
                  "summary": detection_summary(kind, data), **ident})
 
     @app.get("/healthz")

@@ -4,6 +4,7 @@
 #   scripts/demo_fault.sh <crash|hang|leak|network|permission> [--no-report]
 #   scripts/demo_fault.sh file [PATH]   # FR-19: watch PATH (default ~/Documents/ieso-watched.txt), then touch it
 #   scripts/demo_fault.sh turn-left | turn-right   # FR-20: a robot action, seen in the app's log
+#   scripts/demo_fault.sh power   # all-process mode: burn a CPU core for 90 s -> a Power incident (~60 s)
 #
 # Needs a running sensor and backend (/run-demo). The script never starts or stops them.
 # 1. Launches DemoApp with the fault switch (any running DemoApp is closed first).
@@ -24,7 +25,7 @@ WAIT_REPORT=1
 [ "${2:-}" = "--no-report" ] && WAIT_REPORT=0
 
 usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
-case "$FAULT" in crash|hang|leak|network|permission|file|turn-left|turn-right) ;; *) usage ;; esac
+case "$FAULT" in crash|hang|leak|network|permission|file|turn-left|turn-right|power) ;; *) usage ;; esac
 
 pgrep -f "ieso-sensor --target DemoApp" >/dev/null || { echo "No sensor is running. Start the demo first (/run-demo)."; exit 2; }
 [ -f "$CERTS/endpoint.p12" ] || { echo "No endpoint certificate in $CERTS (run backend/certs/gen_certs.sh ep-demo)."; exit 2; }
@@ -32,6 +33,22 @@ pgrep -f "ieso-sensor --target DemoApp" >/dev/null || { echo "No sensor is runni
 
 cp_api() { curl -s --max-time 10 --cacert "$CERTS/ca.pem" --cert-type P12 --cert "$CERTS/endpoint.p12:ieso" "https://localhost:8443$1"; }
 cp_api /healthz | grep -q '"ok"' || { echo "Control plane is not reachable on https://localhost:8443 (is the backend up?)."; exit 2; }
+
+# ---- All-process mode: power. Not investigated (yet), so no report wait.
+if [ "$FAULT" = power ]; then
+  ids() { cp_api "/v1/incidents?endpoint=$EP&kind=power&limit=200" | python3 -c 'import json,sys; [print(i["id"]) for i in json.load(sys.stdin)]'; }
+  KNOWN="$(mktemp -t ieso-fault)"; trap 'rm -f "$KNOWN"' EXIT
+  ids >"$KNOWN"
+  pkill -x DemoApp 2>/dev/null; sleep 1
+  open -n "$APP" --args --fault power --after 2
+  echo "DemoApp burns a CPU core for 90 s from $(date -v+2S +%T); a Power incident follows after ~60 s"
+  END=$((SECONDS + 120)); NEW=""
+  while [ $SECONDS -lt $END ]; do NEW="$(ids | grep -v -F -f "$KNOWN" | head -1)"; [ -n "$NEW" ] && break; sleep 3; done
+  [ -n "$NEW" ] || { echo "No power incident within 120 s (is the sensor running with --system-wide?)."; exit 1; }
+  echo "Detected: power incident $NEW (it ends with a 'back to normal' detection when the burn stops)"
+  echo "Grafana: http://localhost:3000/d/ieso-endpoint/ieso-endpoint-timeline?orgId=1&from=now-15m&to=now&var-endpoint=$EP"
+  exit 0
+fi
 
 # ---- FR-20: robot behavior. Not investigated, so no report wait.
 if [ "$FAULT" = turn-left ] || [ "$FAULT" = turn-right ]; then

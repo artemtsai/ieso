@@ -21,6 +21,7 @@
  *  | ProcessHangDetected            | Incident | NeverDrop  | yes    |
  *  | ProcessCrashDetected           | Incident | NeverDrop  | yes    |
  *  | ResourceAnomalyDetected        | Incident | NeverDrop  | yes    |
+ *  | PowerAnomalyDetected           | Incident | NeverDrop  | yes    |
  *  | FileAccessObserved             | Incident | NeverDrop  | yes    |
  *  | BehaviorObserved               | Incident | NeverDrop  | yes    |
  *  | DiagnosticEscalationRequested  | Control  | NeverDrop  | no     |
@@ -284,6 +285,9 @@ struct ProcessCrashDetected final : Event {
   std::string app_version;         ///< Crashed app's CFBundleShortVersionString.
   std::string crashed_thread;      ///< e.g. "0 (com.apple.main-thread)".
   std::string backtrace;           ///< Crashed thread, one frame per line: "0 DemoApp +0x8875 Symbol + 949".
+  std::string scope = "target";    ///< "target" (the watched app) or "system" (any other process, all-process mode).
+  std::string process;             ///< Crashed process name (system scope; the target's is implied).
+  std::string bundle_id;           ///< Its bundle identifier, if any.
   /// @copydoc Event::fields
   SRESULT fields(Fields& out) const override;
 };
@@ -295,6 +299,32 @@ struct ResourceAnomalyDetected final : Event {
   double value = 0.0;     ///< Observed value.
   double baseline = 0.0;  ///< Expected value.
   double trend = 0.0;     ///< Slope per minute.
+  std::string scope = "target";  ///< "target" or "system" (all-process mode).
+  std::string process;           ///< Process name (system scope).
+  std::int64_t pid = 0;          ///< Pid (system scope).
+  /// @copydoc Event::fields
+  SRESULT fields(Fields& out) const override;
+};
+
+/**
+ * @brief A process consumed sustained CPU / energy above policy (all-process mode, power incidents).
+ * @note One event per episode edge: phase "started" when the rule trips, "ended" when the process is back to
+ *       normal (with the episode duration), so Grafana shows a duration rather than repeated markers.
+ */
+struct PowerAnomalyDetected final : Event {
+  IESO_EVENT_TRAITS(PowerAnomalyDetected, Incident, NeverDrop, true)
+  std::string phase;             ///< "started" or "ended".
+  std::string process;           ///< Process name.
+  std::string bundle_id;         ///< Bundle identifier, if any.
+  std::int64_t pid = 0;          ///< Pid.
+  double cpu_pct_avg = 0.0;      ///< Mean CPU over the window, % of one core (Activity Monitor style).
+  double cpu_pct_peak = 0.0;     ///< Peak sample in the window.
+  std::int64_t window_s = 0;     ///< Window length.
+  double energy_mw = 0.0;        ///< Billed energy rate, milliwatts (Apple silicon; 0 if unknown).
+  double wakeups_per_s = 0.0;    ///< Interrupt + idle-package wakeups per second.
+  bool on_battery = false;       ///< Power source when it tripped.
+  double threshold = 0.0;        ///< CPU threshold that applied.
+  std::int64_t duration_s = 0;   ///< Episode length (phase "ended").
   /// @copydoc Event::fields
   SRESULT fields(Fields& out) const override;
 };
@@ -484,7 +514,7 @@ class CloudEventSanitized final : public Event {
 using AllEvents =
     TypeList<DeviceBootstrapped, CertificateAssigned, ConfigRefreshTriggered, ConfigurationUpdated, TargetLifecycle,
              TelemetrySnapshotCaptured, ResourceSampled, ResponsivenessProbed, LogRecordObserved, UserVisibleErrorObserved, ProcessHangDetected,
-             ProcessCrashDetected, ResourceAnomalyDetected, FileAccessObserved, BehaviorObserved, DiagnosticEscalationRequested, IncidentBundleReady,
+             ProcessCrashDetected, ResourceAnomalyDetected, PowerAnomalyDetected, FileAccessObserved, BehaviorObserved, DiagnosticEscalationRequested, IncidentBundleReady,
              ProbeRequested, ProbeResultReady, SpooledEvent, SpoolStorageUpdated, NetworkStatusChanged,
              TelemetryDelivered>;
 

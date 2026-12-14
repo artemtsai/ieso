@@ -29,6 +29,7 @@ open -n build/demo-app/DemoApp.app --args --watch-file ~/Documents/ieso-watched.
 | `network` | calls an unroutable backend, shows "Cannot reach server" | error `LogRecordObserved`, `UserVisibleErrorObserved` |
 | `permission` | reads a privacy-protected file, shows "Permission denied" | `UserVisibleErrorObserved` with the home path redacted |
 | `turn-left`, `turn-right` | logs the robot action | `LogRecordObserved` → `BehaviorObserved` |
+| `power` (*Burn CPU*) | spins one core at 100 % for 90 s | `PowerAnomalyDetected` started (~60 s), then ended (all-process mode) |
 
 The app logs through `os.Logger(subsystem: "com.ieso.demoapp")`. Its `debug` heartbeat shows up only when the
 sensor escalates the subsystem's log level (needs root).

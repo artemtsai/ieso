@@ -21,6 +21,7 @@ in an `IEventSource` thread with a stop flag and bounded waits. C objects are ow
 | Stacks | `/usr/bin/sample <pid> <seconds>` | `macos_diagnostics_platform::capture_stacks` | same user (root for others) |
 | Watched files (FR-19) | kqueue `EVFILT_VNODE` on `open(O_EVTONLY)` fds; `/usr/bin/fs_usage -w -f filesys -e <own pid>` | `actors/file_watcher` | none for kqueue; **root** for `fs_usage` |
 | Thread → pid | `proc_pidinfo(pid, PROC_PIDTHREADID64INFO, tid)` across all pids (`pid_of_thread`) | `platform/macos/proc_info` | root for other users' processes |
+| All processes (FR-21/22) | `proc_listallpids` sweep 5 s; `PROC_PIDTASKINFO`; `proc_pid_rusage(RUSAGE_INFO_V4)` (`ri_billed_energy`, wakeups); kqueue `NOTE_EXIT` per pid; IOKit `IOPSGetProvidingPowerSourceType` | `actors/system_monitor` | root for other users' and system processes |
 | Process owner (FR-18) | `proc_pidinfo(PROC_PIDTBSDINFO)` → `pbi_uid`; `getpwuid_r`; `getgrouplist` + `getgrgid_r` | `platform/macos/macos_identity_source`, used only by `pii_filter` | none |
 
 ## Pitfalls already hit (keep these behaviours)
@@ -93,6 +94,14 @@ in an `IEventSource` thread with a stop flag and bounded waits. C objects are ow
   `SUDO_UID` for `launchctl gui/<uid>`, and scrub `SUDO_USER`'s name in the redactor.
 - **Behavior lines (FR-20)** come from the app's own log (category `behavior`, `robot action: <name>`). The Log
   Collector stays a pure collector; the Behavior Detector judges them.
+
+- **All-process mode: a crash report can arrive before the exit is drained.** Remember the pids that already have a
+  report and skip their exits, or the same crash is reported twice ("no crash report"). Test:
+  `SystemMonitor.PowerAndCrashFromRealProcesses`.
+- **`/bin/sh` is `bash` or `zsh` on macOS,** so match process names by the executable's real basename.
+- **A piped child that writes fast (`yes`) blocks on its pipe and uses little CPU.** Burn CPU with a silent loop.
+- **Real Macs are noisy:** VS Code helpers, `mds` and browsers cross 10 % routinely. That's what the allowlist and
+  the 60 s window are for.
 
 ## Permissions in production (DESIGN §2, privilege tiers)
 An MDM PPPC profile grants Accessibility (and FDA if a probe needs it) to the sensor binary silently. In the demo,

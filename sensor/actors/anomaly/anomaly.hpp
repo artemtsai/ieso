@@ -54,6 +54,13 @@ class AnomalyActor final : public Actor {
  private:
   /// @brief Hang judgement. @param[in] ev Probe result. @return Result of posts.
   SRESULT on_probe(const std::shared_ptr<const ResponsivenessProbed>& ev);
+  /**
+   * @brief Crash loop of one other process (all-process mode): no target escalation.
+   * @param[in] ev Crash with scope "system". @param[in] now Time.
+   * @return SRESULT::Ok, NoOp when rate-limited, or the post result.
+   */
+  SRESULT on_system_crash(const ProcessCrashDetected& ev, std::chrono::steady_clock::time_point now);
+
   /// @brief Resource judgement. @param[in] ev 1 s snapshot. @return Result of posts.
   SRESULT on_snapshot(const std::shared_ptr<const TelemetrySnapshotCaptured>& ev);
   /// @brief Crash-loop judgement. @param[in] ev Crash. @return Result of posts.
@@ -86,6 +93,8 @@ class AnomalyActor final : public Actor {
   std::deque<std::pair<std::int64_t, std::uint64_t>> rss_window_;    ///< (ts_ms, rss) samples.
   std::map<std::string, std::chrono::steady_clock::time_point> last_fired_;  ///< Rate limit per metric.
   std::deque<std::chrono::steady_clock::time_point> crashes_;        ///< Recent crash times.
+  std::map<std::string, std::deque<std::chrono::steady_clock::time_point>> system_crashes_;  ///< Per other process.
+  static constexpr std::size_t kMaxCrashLoopProcesses = 256;        ///< Bound on system_crashes_.
 };
 
 }  // namespace ieso

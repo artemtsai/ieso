@@ -2,7 +2,7 @@
   "uid": "ieso-endpoint",
   "title": "Ieso - endpoint timeline",
   "schemaVersion": 39,
-  "version": 18,
+  "version": 19,
   "time": {
     "from": "now-30m",
     "to": "now"
@@ -152,6 +152,19 @@
         "tagKeys": ""
       },
       {
+        "name": "Power",
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "enable": true,
+        "iconColor": "#FF4FA3",
+        "expr": "{service_name=\"ieso-detections\", service_instance_id=~\"$endpoint\"} | event_type=\"com.ieso.Detection\" | category=\"power\" | json",
+        "titleFormat": "Power",
+        "textFormat": "{{summary}}",
+        "tagKeys": ""
+      },
+      {
         "name": "Bundle uploaded",
         "datasource": {
           "type": "loki",
@@ -206,7 +219,7 @@
         "type": "loki",
         "uid": "loki"
       },
-      "description": "One row per detection on this endpoint, with the person who was running the app (FR-18). The Mac sends only pseudonymous HMAC refs; the control plane resolves them from the directory. 'unknown user (ref \u2026)' means the ref isn't in the directory yet. Click a row's incident to open its evidence chain. Colors match the markers on the charts; green Data Protection rows are watched-file accesses (FR-19), blue Behavior rows robot actions (FR-20).",
+      "description": "One row per detection on this endpoint, with the person who was running the app (FR-18). The Mac sends only pseudonymous HMAC refs; the control plane resolves them from the directory. 'unknown user (ref \u2026)' means the ref isn't in the directory yet. Click a row's incident to open its evidence chain. Colors match the markers on the charts; green Data Protection rows are watched-file accesses (FR-19), blue Behavior rows robot actions (FR-20), pink Power rows processes over the CPU threshold (all-process mode). Process names the process (\"watched app\" for the target).",
       "gridPos": {
         "x": 0,
         "y": 8,
@@ -258,11 +271,12 @@
             "indexByName": {
               "Time": 0,
               "category": 1,
-              "user": 2,
-              "full_name": 3,
-              "corp_user": 4,
-              "summary": 7,
-              "incident_id": 8
+              "process": 2,
+              "user": 3,
+              "full_name": 4,
+              "corp_user": 5,
+              "summary": 6,
+              "incident_id": 7
             },
             "renameByName": {
               "category": "Detection",
@@ -272,7 +286,8 @@
               "department": "Department",
               "groups": "Groups",
               "summary": "What happened",
-              "incident_id": "Incident"
+              "incident_id": "Incident",
+              "process": "Process"
             }
           }
         }
@@ -350,6 +365,11 @@
                         "color": "blue",
                         "index": 7,
                         "text": "Behavior"
+                      },
+                      "power": {
+                        "color": "#FF4FA3",
+                        "text": "Power",
+                        "index": 8
                       }
                     }
                   }
@@ -430,6 +450,18 @@
               {
                 "id": "custom.width",
                 "value": 230
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Process"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 170
               }
             ]
           }
@@ -824,7 +856,7 @@
             "uid": "loki"
           },
           "queryType": "range",
-          "expr": "{service_name=\"ieso-detections\", service_instance_id=~\"$endpoint\"} | event_type=\"com.ieso.Detection\" | json | incident_id=\"${incident}\" | line_format \"Detection \u00b7 {{ if eq .category \\\"file\\\" }}Data Protection{{ else if eq .category \\\"behavior\\\" }}Behavior{{ else }}{{.category}}{{ end }} \u00b7 {{.summary}}\\nWho: {{.user}}{{ if .full_name }} ({{.full_name}}{{ if .department }}, {{.department}}{{ end }}){{ end }}{{ if .groups }} \u00b7 groups: {{.groups}}{{ end }} \u00b7 {{.time}}\\n{{ if or (eq .category \\\"file\\\") (eq .category \\\"behavior\\\") }}Not investigated: file accesses and behaviors are observations, not app failures.{{ else }}Investigation: the report appears here when it is stored (pending, capped, or not run if it never does).{{ end }}\""
+          "expr": "{service_name=\"ieso-detections\", service_instance_id=~\"$endpoint\"} | event_type=\"com.ieso.Detection\" | json | incident_id=\"${incident}\" | line_format \"Detection \u00b7 {{ if eq .category \\\"file\\\" }}Data Protection{{ else if eq .category \\\"behavior\\\" }}Behavior{{ else if eq .category \\\"power\\\" }}Power{{ else }}{{.category}}{{ end }} \u00b7 {{.summary}}\\nWho: {{.user}}{{ if .full_name }} ({{.full_name}}{{ if .department }}, {{.department}}{{ end }}){{ end }}{{ if .groups }} \u00b7 groups: {{.groups}}{{ end }} \u00b7 {{.time}}\\n{{ if or (eq .category \\\"file\\\") (eq .category \\\"behavior\\\") (eq .category \\\"power\\\") (eq .scope \\\"system\\\") }}Not investigated: observations and other processes are detected, not investigated.{{ else }}Investigation: the report appears here when it is stored (pending, capped, or not run if it never does).{{ end }}\""
         }
       ],
       "options": {

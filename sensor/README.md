@@ -62,11 +62,19 @@ also validates the FR-18 key file and prints whether identity stamping is on.
 | `ui_observer/` (macOS) | AX messaging-timeout probe every 2 s; AXObserver on window/sheet creation | `ResponsivenessProbed`, `UserVisibleErrorObserved` |
 | `anomaly/` | 3 probe timeouts in a row, RSS slope, absolute limits, crash loop | `ProcessHangDetected`, `ResourceAnomalyDetected`, `DiagnosticEscalationRequested` |
 | `behavior_detector/` | judges the app's log lines: category `behavior`, `robot action: <name>` (`ieso/core/behavior.hpp`), 60/min cap (FR-20) | `BehaviorObserved` |
+| `system_monitor/` (macOS) | all-process mode (`--system-wide`): every crash report and crash-signal exit, per-process crash loops; a 5 s sweep of every process (libproc + `proc_pid_rusage`) feeding the power and memory-growth rules (`ieso/core/system_rules.hpp`) | `ProcessCrashDetected` / `ResourceAnomalyDetected` (scope `system`), `PowerAnomalyDetected` |
 | `file_watcher/` (macOS) | policy file (polled 1 s); kqueue vnode changes; `fs_usage` reads + process when root (thread → pid); coalesced 2 s, 30/min cap (`ieso/core/file_watch.hpp`, FR-19) | `FileAccessObserved` |
 | `diagnostics/` | freeze rings, budgeted `sample`, `log config` with auto-revert, bundle + SHA-256 | `IncidentBundleReady` |
 
 macOS OS helpers live in `sensor/platform/macos`: `proc_info`, `subprocess`, `cf_ref`, `macos_diagnostics_platform`,
 `macos_identity_source`.
+
+**All-process mode (FR-21, FR-22).**
+- **Turning it on:** `--system-wide`, with `--process-names plain|hashed` (hashed by default; plain is the tenant
+  opt-in), `--power-threshold 10`, `--power-threshold-battery 10` and `--power-allowlist Xcode,zoom.us`.
+- **Scope:** other processes' events carry `scope: "system"`, and Diagnostics and Anomaly never escalate the target
+  for them.
+- **Budget:** < 2 % CPU and < 100 MB in this mode. The sweep logs its own cost (`sweep: N processes in M ms`).
 
 **Watched files and behaviors (FR-19, FR-20).**
 - **Watched files:** `--file-watch-policy FILE` (`{"paths": [...]}`, at most 8 absolute paths). Without it, the

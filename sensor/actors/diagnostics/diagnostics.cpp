@@ -113,11 +113,12 @@ SRESULT DiagnosticsActor::on_start(ActorContext& ctx) {
   HS_RETURN_IF_FAILED(subscribe<ProcessHangDetected>(ctx.bus, [this](const auto& e) {
     return on_incident(e, "hang", e->pid, true);
   }));
+  // All-process mode: incidents of other processes (scope "system") get no bundle of the target's flight recorder.
   HS_RETURN_IF_FAILED(subscribe<ProcessCrashDetected>(ctx.bus, [this](const auto& e) {
-    return on_incident(e, "crash", e->pid, false);
+    return e->scope == "system" ? SRESULT::Ok : on_incident(e, "crash", e->pid, false);
   }));
   HS_RETURN_IF_FAILED(subscribe<ResourceAnomalyDetected>(ctx.bus, [this](const auto& e) {
-    return on_incident(e, "resource:" + e->metric, pid_, false);
+    return e->scope == "system" ? SRESULT::Ok : on_incident(e, "resource:" + e->metric, pid_, false);
   }));
   HS_RETURN_IF_FAILED(subscribe<UserVisibleErrorObserved>(ctx.bus, [this](const auto& e) {
     return on_incident(e, "user_visible_error", e->pid, false);

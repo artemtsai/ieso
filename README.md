@@ -107,6 +107,8 @@ Two constraints shape everything:
   change) becomes a detection naming the process and its owner.
 - **Device behavior.** The demo app controls a "robot"; its turns, seen in the app's own log, show up as
   behavior detections.
+- **Every process, not just one app.** Crashes and crash loops of any process, and **power incidents** for any
+  process above 10 % CPU sustained, with energy and wakeups. Process names leave the Mac only with a tenant opt-in.
 - **TLS 1.3 + mutual TLS only**, on every hop from endpoint to backend. TLS 1.2 is refused on both sides, and events
   survive being offline in an at-least-once disk spool.
 - **Fleet differential diagnosis.** Over 200 simulated endpoints plus the real Mac, it finds which attribute the
@@ -221,6 +223,7 @@ investigator's report and prints it with Grafana links:
 | `scripts/demo_fault.sh network` | The backend call goes through a TLS-inspecting proxy; the app pins its own CA and shows *Cannot reach server* | purple | `tls_interception` ~0.80–0.90, via the fleet diff and two signed probes |
 | `scripts/demo_fault.sh permission` | The app reads a privacy-protected file and shows *Permission denied* | yellow | `permission_denied` ~0.80–0.86 |
 | `scripts/demo_fault.sh file [PATH]` | Protects PATH (default `~/Documents/ieso-watched.txt`), then `cat`, a shell write and `chmod` touch it | green | none: file accesses are detections, not failures |
+| `scripts/demo_fault.sh power` | The app burns one CPU core for 90 s (the *Burn CPU* button) | pink | none: a Power incident after ~60 s, then "back to normal" |
 | `scripts/demo_fault.sh turn-left` / `turn-right` | The robot turns; the app logs the action | blue | none: behaviors are detections, not failures |
 
 Other ways to break it:
@@ -232,8 +235,8 @@ Other ways to break it:
   other app, editor or `cat` in Terminal.
 - **Behavior:** *Turn Left* and *Turn Right* each produce a blue behavior detection.
 - **Launch arguments:** `open -n build/demo-app/DemoApp.app --args --fault <crash|hang|leak|permission> --after 4`.
-- **Claude Code:** `/cause-crash`, `/cause-hang`, `/cause-leak`, `/cause-network`, `/cause-permission`, `/cause-file`
-  and `/cause-behavior`.
+- **Claude Code:** `/cause-crash`, `/cause-hang`, `/cause-leak`, `/cause-network`, `/cause-permission`, `/cause-file`,
+  `/cause-behavior` and `/cause-power`.
 
 Crashing many times in a day makes macOS stop writing crash reports. The sensor still catches the crash from its
 exit signal and reports `DemoApp SIGSEGV (no crash report)`; with no stack to go on, the investigator answers
@@ -251,7 +254,7 @@ login is needed.
 | --- | --- | --- |
 | 1 | **endpoint** picker | Choose `ep-demo`, this Mac. The simulated fleet has no live metrics. |
 | 2 | **Incident (evidence filter)** | Filled in by a click in a table (8, 9, or a Detections row). Clear it to see every report's evidence again. |
-| 3 | **Marker toggles** | Show or hide one kind of incident marker. They double as the color legend: crash red, hang light blue, resource dark orange, network purple, permission yellow, Data Protection (file access) green, Behavior (robot actions) blue. |
+| 3 | **Marker toggles** | Show or hide one kind of incident marker. They double as the color legend: crash red, hang light blue, resource dark orange, network purple, permission yellow, Data Protection (file access) green, Behavior (robot actions) blue, Power pink. |
 | 4 | **Time range** and refresh | Use "Last 15 minutes" or "Last 30 minutes" while you break the app. The view refreshes every 10 s. |
 | 5 | **Incident markers** | One dashed line per incident on the CPU chart. Hover over a marker to see what happened (crash signature, hang duration or dialog text) and who was affected: account, groups and department. |
 | 6 | **CPU chart** | DemoApp's CPU, with the incident markers. Memory, threads and open files are still collected and stored in Prometheus (the leak detection uses memory); Explore → Prometheus shows them, e.g. `process_memory_rss_bytes{service_instance_id="ep-demo"}`. |
@@ -297,7 +300,8 @@ The **Detections** table (7) lists every detection on the endpoint with the pers
 
 | # | Column | Where it comes from |
 | --- | --- | --- |
-| 1 | **Detection** | crash, hang, resource, network, permission or error, colored like the markers |
+| 1 | **Detection** | crash, hang, resource, network, permission, error, Data Protection, Behavior or Power, colored like the markers |
+| | **Process** | which process it's about: `watched app` for the target, else the process name (all-process mode) |
 | 2 | **User** | the macOS account that ran the app, resolved from the ref the Mac sent |
 | 3 | **Full name**, **Corporate user** | the directory record for that account |
 | 4 | **What happened** | the crash signature, hang duration, metric or dialog text |
@@ -330,6 +334,8 @@ scripts/demo_down.sh --wipe     # also deletes all demo data: a clean slate
 | A report says `unknown`, and its probes show `429 probe budget exhausted` | The control plane allows 20 probes per endpoint per hour. For rehearsals, start with `IESO_PROBES_PER_ENDPOINT_HOUR=60 scripts/demo_up.sh`. |
 | File detections say `by an unknown process` and have no reads | The sensor isn't root (`--no-root`): only kqueue changes are seen. Run `scripts/demo_up.sh` without it. |
 | A file row names a process but shows `no identity` | That process (for example a one-shot `cat`) exited before its owner was looked up. Long-lived apps are attributed. |
+| Power rows for apps you expect to be busy (an IDE, a video call) | Add them to the allowlist: `IESO_POWER_ALLOWLIST=Xcode,zoom.us scripts/demo_up.sh`. |
+| Other processes show as `proc-…` | Process names are hashed unless the tenant opts in; `demo_up.sh` passes `--process-names plain`. |
 | A crash comes back as `no crash report` | macOS is throttling DemoApp's crash reports after many crashes; it eases over the day. |
 | Detections show `unknown user (ref …)` | The account isn't in the directory. `demo_up.sh` registers yours; for others, use `PUT /v1/admin/directory`. |
 | Detections show `no identity` | The sensor ran without `--identity-key`, so it sent no refs (by design). `demo_up.sh` passes it. |

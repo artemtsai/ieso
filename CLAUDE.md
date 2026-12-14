@@ -22,7 +22,7 @@ so it survives the app's crash.
   - `platform/macos/` OS helpers only: libproc, subprocess, CoreFoundation RAII, diagnostics platform (sample, log config).
   - `actors/`     every actor, one flat folder each (`<name>/<name>.hpp` + `<name>.cpp`, include as "<name>/<name>.hpp"):
                   anomaly, behavior_detector, cloud_client, diagnostics, outbox, pii_filter, spooler (portable); file_watcher,
-                  process_watcher, resource_sampler, log_collector, ui_observer (macOS: libproc, kqueue, FSEvents/.ips,
+                  process_watcher, system_monitor, resource_sampler, log_collector, ui_observer (macOS: libproc, kqueue, FSEvents/.ips,
                   `log stream`, `fs_usage`, AX probe + AXObserver).
   - `host/`       ieso-sensor host process: builds the runtime, wires all actors, signal handling, `--selftest`.
   - `tests/`      every sensor test, flat (+ `test_util.hpp`, `fixtures/`): `ieso_tests` (portable core + actors),
@@ -67,12 +67,15 @@ so it survives the app's crash.
   `ssl_protocols TLSv1.3`) and the sensor never negotiates them (libcurl restricted to TLS 1.3 per TLS backend;
   a build that cannot enforce it fails closed). Responses not carried over TLSv1.3 are rejected. No plain HTTP.
 - No kexts. Future deep telemetry = Endpoint Security / Network Extension system extensions.
-- Budgets: < 1% CPU steady, < 50 MB RSS, spool <= 250 MB.
+- Budgets: < 1% CPU steady, < 50 MB RSS, spool <= 250 MB; all-process mode (`--system-wide`) < 2% CPU, < 100 MB RSS.
+- All-process mode (FR-21, FR-22): other processes' events carry `scope: "system"`; target-only reactions (bundles,
+  log escalation, investigation) ignore them. Their names leave the Mac only with `--process-names plain` (tenant
+  opt-in), otherwise as keyed hashes.
 
 ## Skills (`.claude/skills/`)
 - `/build-test` after any change and before reporting done; `/add-actor` for a new sensor actor; `/add-event` for a
   new event type; `/add-probe` for a new remote probe; `macos-collector` (auto) for macOS collector code;
-  `/run-demo` and `/stop-demo` (user-invoked) to start and stop the live demo; `/cause-crash|hang|leak|network|permission|file|behavior`
+  `/run-demo` and `/stop-demo` (user-invoked) to start and stop the live demo; `/cause-crash|hang|leak|network|permission|file|behavior|power`
   (user-invoked) to break DemoApp on cue (`scripts/demo_fault.sh`). Keep them in sync when commands or rules change.
 
 ## C++ coding rules (mandatory)

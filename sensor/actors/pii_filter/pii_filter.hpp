@@ -30,6 +30,10 @@ static_assert(!CloudEventSanitized::kEgress, "the filter must never see its own 
 struct IdentityStamping {
   std::shared_ptr<IIdentitySource> source;  ///< Resolves the target's owner; null = off.
   IdentityKey key;                          ///< Tenant key; empty key = off.
+  /// @brief All-process mode: other processes' names leave the Mac in plain text only with this tenant opt-in
+  ///        (`--process-names plain`). Otherwise they become keyed hashes ("proc-<12 hex>", or "unmanaged process"
+  ///        without a key) and their crash backtraces are dropped, since frames name images.
+  bool plain_process_names = false;
 };
 
 /**
@@ -112,6 +116,13 @@ class PiiFilter final : public Actor {
    * @return SRESULT::Ok, or the identity source's failure (NotFound when the process exited).
    */
   SRESULT refs_for(std::int64_t pid, std::string& user, std::string& groups, std::vector<std::string>& names);
+
+  /**
+   * @brief Pseudonymizes other processes' names in a system-scope event (unless the opt-in is on).
+   * @param[in] ev Event. @param[in,out] fields Fields.
+   * @return SRESULT::Ok.
+   */
+  SRESULT process_names(const Event& ev, Fields& fields) const;
 
   /// @brief Appends user_ref/group_refs to @p fields when @p ev should carry them. @param[in] ev Event. @param[in,out] fields Fields. @return Ok.
   SRESULT stamp(const Event& ev, Fields& fields) const;

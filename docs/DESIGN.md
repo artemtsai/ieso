@@ -112,6 +112,8 @@ FR-1 to FR-10 keep the original intent, with mechanisms made concrete. FR-11 to 
 | FR-18 | Who was affected | Every detection in Grafana shows the macOS account that ran the app, its groups, and the person's corporate identity and department. The Mac sends only pseudonymous, tenant-keyed HMAC refs; the control plane resolves them from a directory. Identity never reaches the investigator or the LLM (§9.6, §11). | Diagnosis loop (new) |
 | FR-19 | Watched-file access | Any process touching a policy-listed file (read, write, create, delete, rename, permission change) is a detection naming the process and its owner. kqueue sees changes without privilege; reads and the exact process need root (`fs_usage`). Coalesced and capped (§9.8). | Diagnosis loop (new) |
 | FR-20 | Device behavior | Actions the app reports for the device it controls (the demo robot's turns) become detections, judged from the app's own unified-log lines, not from a channel into the app (§9.9). | Diagnosis loop (new) |
+| FR-21 | All-process crashes | Every process's crash (report or crash-signal exit) and per-process crash loops are detections naming the process, without touching the target's evidence (§9.10). | Diagnosis loop (new) |
+| FR-22 | Power consumption | Any process above 10 % CPU (one core) sustained over 60 s is a Power incident with energy and wakeups, battery-aware and allowlisted; it ends with a "back to normal" detection (§9.10). | Diagnosis loop (new) |
 
 ## 6. Non-functional requirements
 
@@ -119,8 +121,8 @@ Targets are written so they can be measured on a test Mac; each one names how it
 
 | ID | Requirement | Target | Enforced by |
 | --- | --- | --- | --- |
-| NFR-1 | CPU overhead | < 1% steady, < 5% during an incident capture | Polling intervals by policy; QoS `utility`/`background` threads; capture budget |
-| NFR-2 | Memory and disk | < 50 MB RSS including rings; spool ≤ 250 MB, FIFO rotation | `std::pmr` pools with hard caps; spool size check before each write |
+| NFR-1 | CPU overhead | < 1% steady, < 5% during an incident capture; all-process mode < 2% steady | Polling intervals by policy; QoS `utility`/`background` threads; capture budget |
+| NFR-2 | Memory and disk | < 50 MB RSS including rings (all-process mode < 100 MB); spool ≤ 250 MB, FIFO rotation | `std::pmr` pools with hard caps; spool size check before each write |
 | NFR-3 | Power and thermal | No measurable battery impact on laptops | Background QoS, coalesced timers, reduced sampling on battery and under thermal pressure |
 | NFR-4 | Observer effect | ≤ 1 `sample`/spindump per incident, ≤ 4 per hour | Capture budget in the Anomaly actor; policy-controlled |
 | NFR-5 | Offline resilience | Survives multi-day offline; stale events past TTL purged | Compressed (zstd) spool, priority drain, TTL per event class |
@@ -149,6 +151,7 @@ Every event carries `id` (UUIDv7), `endpoint_id`, `ts`, `class` and `egress` fla
 | `ProcessCrashDetected` | Anomaly | Incident / never drop | Yes | Exception, termination reason, module+offset signature |
 | `ResourceAnomalyDetected` | Anomaly | Incident / never drop | Yes | Metric, value, baseline, trend |
 | `FileAccessObserved` | Anomaly | Incident / never drop | Yes | Watched path (redacted), operation, process, pid, source (`fs_usage` or `kqueue`), coalesced count |
+| `PowerAnomalyDetected` | Anomaly | Incident / never drop | Yes | Phase (started/ended), process, pid, CPU avg/peak, window, energy mW, wakeups/s, on battery, threshold, duration |
 | `BehaviorObserved` | Anomaly | Incident / never drop | Yes | Action (`[a-z_]{1,32}`), subsystem, category, pid |
 | `DiagnosticEscalationRequested` | Diagnostics | Control / never drop | No | Reason, verbosity level, duration |
 | `IncidentBundleReady` | Diagnostics | Incident / never drop | Yes | Bundle hash, frozen rings, deep capture, baseline diff |
@@ -166,7 +169,7 @@ The main changes from the first draft: the new event types for user-visible erro
 
 ## 8. Actor responsibility matrix
 
-Thirteen actors, each with one job. Collectors only observe, the Anomaly actor only judges, the Diagnostics actor only captures, and only the PII filter can produce egress events.
+Fourteen actors, each with one job. Collectors only observe, the Anomaly actor only judges, the Diagnostics actor only captures, and only the PII filter can produce egress events.
 
 | Actor | Single responsibility | Subscribes to | Emits |
 | --- | --- | --- | --- |
@@ -179,6 +182,7 @@ Thirteen actors, each with one job. Collectors only observe, the Anomaly actor o
 | File Watcher | Watch policy-listed files: kqueue vnode changes, plus `fs_usage` reads and process names when root; coalesce and cap | policy file | `FileAccessObserved` |
 | Anomaly Detection | Judge hangs, crash loops and resource anomalies against thresholds and baseline | snapshots, lifecycle, logs, UI events | `ProcessHangDetected`, `ResourceAnomalyDetected`, `DiagnosticEscalationRequested` |
 | Behavior Detector | Judge the app's behavior log lines (category `behavior`, `robot action: <name>`); cap per minute | `LogRecordObserved` | `BehaviorObserved` |
+| System Monitor | All-process mode: crash reports and crash-signal exits for every process; a 5 s sweep of every process feeding the power and memory-growth rules | crash reports, kqueue exits, libproc, `proc_pid_rusage`, IOKit power source | `ProcessCrashDetected` / `ResourceAnomalyDetected` (scope `system`), `PowerAnomalyDetected` |
 | Diagnostics | Freeze rings, raise log verbosity, take budgeted deep captures, compute baseline diff, run allowlisted probes | anomaly events, `ProbeRequested` | `IncidentBundleReady`, `ProbeResultReady` |
 | PII Filter | Redact egress-eligible events and wrap them in CloudEvents | egress-eligible types only | `CloudEventSanitized` |
 | Cloud Client | TLS 1.3 + mTLS egress; ack tracking | `CloudEventSanitized` | `SpooledEvent`, `TelemetryDelivered`, `NetworkStatusChanged` |
@@ -300,6 +304,44 @@ observing, and detectors judge.
 
 Action names are validated (`[a-z_]{1,32}`) because they reach Grafana. App log records are routine telemetry, so
 under heavy load they can be sampled and a behavior could be missed; at demo volume they aren't.
+
+
+### 9.10 All-process mode: crashes and power for every process (FR-21, FR-22)
+
+`--system-wide` (on in the demo) adds the **System Monitor**, the first step of the scale plan: tiered coverage of
+every process, while the target keeps its full-fidelity actors.
+
+- **Crashes (T0).**
+  - Every `.ips` crash report is parsed, not only the target's. The target's own reports stay with its Process
+    Watcher.
+  - kqueue `NOTE_EXIT` is registered for every pid the sweep sees, and a crash-signal exit without a report within
+    30 s is still a crash.
+  - Crash loops are counted per process.
+  - These events carry `scope: "system"` and the process name. The target-only reactions (flight-recorder bundles,
+    log escalation) ignore them, so a daemon crash never freezes the app's evidence.
+- **Power and memory (T1).**
+  - Every 5 s the monitor reads, per process, the CPU time, RSS, billed energy (`ri_billed_energy`) and wakeups,
+    using libproc and `proc_pid_rusage`. A sweep of about 650 processes takes about 15 ms.
+  - **Power** (FR-22):
+    - fires when CPU is above 10 % of one core (Activity Monitor style), averaged over 60 s, with 3 of the last 4
+      samples above;
+    - closes after two quiet samples, as a "back to normal" detection with the duration;
+    - refires at most every 10 min per process;
+    - has a separate threshold on battery (IOKit power source) and an allowlist for known-heavy apps;
+    - covers the target too.
+  - **Memory growth:** at least 1 GiB of sustained growth over 10 min, for every process except the target, which
+    has its finer leak rule.
+- **Process names are personal data.** Other processes' names leave the Mac in plain text only with the tenant
+  opt-in `--process-names plain` (on in the demo). Otherwise the PII filter turns them into keyed hashes
+  (`proc-<12 hex>`) everywhere in the event and drops their crash backtraces.
+- **Not investigated yet.** System-scope incidents and power incidents are detections only; the investigator skips
+  them until grouping by signature (scale plan phase 5) bounds the Claude cost.
+- **Limits.**
+  - Processes that live less than one sweep (5 s) are missed by the exit watch; their crash reports are still
+    caught.
+  - Without root, only the user's own processes are read.
+  - macOS's `.spin` / `.hang` / `.diag` reports aren't parsed yet.
+  - Hangs and dialogs stay limited to the target.
 
 ## 10. Remote investigation and the AI investigator
 

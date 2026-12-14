@@ -22,6 +22,7 @@ add_executable(ieso_tests
   runtime_test.cpp
   sha256_test.cpp
   spool_test.cpp
+  system_rules_test.cpp
   sresult_trace_test.cpp
   uuid_test.cpp
   # portable actors
@@ -46,6 +47,7 @@ if(APPLE)
     log_collector_test.cpp
     probe_verifier_test.cpp
     process_watcher_test.cpp
+    system_monitor_test.cpp
     tls_transport_test.cpp)
   target_link_libraries(ieso_macos_tests PRIVATE ieso_actors_macos GTest::gtest_main)
   target_compile_definitions(ieso_macos_tests PRIVATE IESO_SOURCE_DIR="${PROJECT_SOURCE_DIR}"

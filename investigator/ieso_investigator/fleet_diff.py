@@ -32,6 +32,8 @@ class Symptom:
 
 def classify(event_type: str, data: dict) -> Optional[Symptom]:
     """Maps one incident event (CloudEvent type + sanitized data) to a symptom; None for non-incidents."""
+    if (data or {}).get("scope") == "system":
+        return None  # all-process mode: other processes are detected, not investigated (yet: scale plan phase 5)
     short = event_type.rsplit(".", 1)[-1]
     if short == "ProcessCrashDetected":
         return Symptom("crash", data.get("signature", ""))

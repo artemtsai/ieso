@@ -123,6 +123,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ("Leak memory (+20 MB/s)", #selector(faultLeak)),
             ("Network failure", #selector(faultNetwork)),
             ("Permission denied", #selector(faultPermission)),
+            ("Burn CPU (90 s)", #selector(faultBurnCPU)),
         ]
         for (title, action) in faults {
             faultStack.addArrangedSubview(NSButton(title: title, target: self, action: action))
@@ -202,6 +203,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case "leak": self.faultLeak()
             case "network": self.faultNetwork()
             case "permission": self.faultPermission()
+            case "power": self.faultBurnCPU()
             case "turn-left": self.turnLeft()
             case "turn-right": self.turnRight()
             default: appLog.error("unknown fault '\(fault, privacy: .public)'")
@@ -345,6 +347,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appLog.fault("applying settings from corrupted cache")
         let bad = UnsafeMutablePointer<Int>(bitPattern: 0x8)!
         bad.pointee = 42  // EXC_BAD_ACCESS (SIGSEGV) at 0x8
+    }
+
+    /// Spins one background thread at 100 % of a core for 90 s: the all-process mode's power rule
+    /// (> 10 % CPU sustained over 60 s) raises a Power incident, and it ends when the burn stops.
+    @objc func faultBurnCPU() {
+        appLog.error("image re-indexing loop started (burns a CPU core for 90 s)")
+        status.stringValue = "Burning CPU..."
+        status.textColor = .systemOrange
+        DispatchQueue.global(qos: .userInitiated).async {
+            let end = Date().addingTimeInterval(90)
+            var x = 0.0
+            while Date() < end { x = (x + 1.000_001).truncatingRemainder(dividingBy: 1_000) }
+            appLog.info("re-indexing loop finished (\(x, privacy: .public))")
+            DispatchQueue.main.async {
+                self.status.stringValue = "Healthy"
+                self.status.textColor = .systemGreen
+            }
+        }
     }
 
     @objc func faultLeak() {

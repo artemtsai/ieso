@@ -6,6 +6,7 @@
 
 #include <algorithm>
 
+#include "ieso/core/hmac.hpp"
 #include "ieso/core/json.hpp"
 #include "ieso/core/trace.hpp"
 
@@ -36,6 +37,7 @@ SRESULT PiiFilter::sanitize(const Event& ev, std::shared_ptr<CloudEventSanitized
   Fields fields;
   HS_RETURN_IF_FAILED(ev.fields(fields));
   HS_RETURN_IF_FAILED(stamp(ev, fields));
+  HS_RETURN_IF_FAILED(process_names(ev, fields));
   for (Field& f : fields) {
     if (!f.verbatim && std::holds_alternative<std::string>(f.value)) {
       std::string& s = std::get<std::string>(f.value);
@@ -113,6 +115,43 @@ SRESULT PiiFilter::observe(const Event& ev) {
   const std::size_t n = group_refs_.empty() ? 0 : 1 + std::count(group_refs_.begin(), group_refs_.end(), ',');
   // Raw names go out of scope here; only the refs are kept and logged.
   HS_TRACE_INFO(kComponent, "target owner resolved: user ref {} with {} group refs", user_ref_, n);
+  return SRESULT::Ok;
+}
+
+SRESULT PiiFilter::process_names(const Event& ev, Fields& fields) const {
+  bool system = dynamic_cast<const PowerAnomalyDetected*>(&ev) != nullptr;
+  if (const auto* c = dynamic_cast<const ProcessCrashDetected*>(&ev)) system = c->scope == "system";
+  if (const auto* r = dynamic_cast<const ResourceAnomalyDetected*>(&ev)) system = r->scope == "system";
+  if (!system || identity_.plain_process_names) return SRESULT::Ok;
+  std::string name;
+  for (const Field& f : fields) {
+    if (f.key == "process" && std::holds_alternative<std::string>(f.value)) name = std::get<std::string>(f.value);
+  }
+  std::string pseudonym = "unmanaged process";
+  if (!identity_.key.key.empty() && !name.empty()) {
+    std::string mac;
+    HS_RETURN_IF_FAILED(hmac_sha256(identity_.key.key, identity_.key.tenant + "|process|" + name, mac));
+    pseudonym = "proc-" + mac.substr(0, 12);
+  }
+  Fields out;
+  for (Field& f : fields) {
+    if (f.key == "backtrace") continue;  // frames name images: dropped for other processes
+    if (std::holds_alternative<std::string>(f.value)) {
+      std::string& v = std::get<std::string>(f.value);
+      if (f.key == "process" || f.key == "bundle_id") {
+        v = f.key == "process" ? pseudonym : std::string();
+        f.verbatim = true;  // a keyed hash: the long-hex rule must not mangle it
+      } else if (!name.empty()) {  // every other string: signature, module, report path, reasons
+        std::size_t at = v.find(name);
+        while (at != std::string::npos) {  // bounded by the string length
+          v.replace(at, name.size(), pseudonym);  // "Safari+0x1a2 EXC_BAD_ACCESS" -> "proc-..+0x1a2 ..."
+          at = v.find(name, at + pseudonym.size());
+        }
+      }
+    }
+    out.push_back(std::move(f));
+  }
+  fields = std::move(out);
   return SRESULT::Ok;
 }
 

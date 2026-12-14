@@ -169,14 +169,36 @@ SRESULT ProcessCrashDetected::fields(Fields& out) const {
   HS_RETURN_IF_FAILED(add(out, "app_version", app_version));
   HS_RETURN_IF_FAILED(add(out, "crashed_thread", crashed_thread));
   // Redacted like every field, but not free text: up to kMaxCrashFrames frames must not be cut at 512 chars.
-  return add(out, "backtrace", backtrace);
+  HS_RETURN_IF_FAILED(add(out, "backtrace", backtrace));
+  HS_RETURN_IF_FAILED(add(out, "scope", scope));
+  HS_RETURN_IF_FAILED(add(out, "process", process));
+  return add(out, "bundle_id", bundle_id);
 }
 
 SRESULT ResourceAnomalyDetected::fields(Fields& out) const {
   HS_RETURN_IF_FAILED(add(out, "metric", metric));
   HS_RETURN_IF_FAILED(add_d(out, "value", value));
   HS_RETURN_IF_FAILED(add_d(out, "baseline", baseline));
-  return add_d(out, "trend", trend);
+  HS_RETURN_IF_FAILED(add_d(out, "trend", trend));
+  HS_RETURN_IF_FAILED(add(out, "scope", scope));
+  HS_RETURN_IF_FAILED(add(out, "process", process));
+  return add(out, "pid", pid);
+}
+
+SRESULT PowerAnomalyDetected::fields(Fields& out) const {
+  HS_RETURN_IF_FAILED(add(out, "phase", phase));
+  HS_RETURN_IF_FAILED(add(out, "scope", std::string("system")));
+  HS_RETURN_IF_FAILED(add(out, "process", process));
+  HS_RETURN_IF_FAILED(add(out, "bundle_id", bundle_id));
+  HS_RETURN_IF_FAILED(add(out, "pid", pid));
+  HS_RETURN_IF_FAILED(add_d(out, "cpu_pct_avg", cpu_pct_avg));
+  HS_RETURN_IF_FAILED(add_d(out, "cpu_pct_peak", cpu_pct_peak));
+  HS_RETURN_IF_FAILED(add(out, "window_s", window_s));
+  HS_RETURN_IF_FAILED(add_d(out, "energy_mw", energy_mw));
+  HS_RETURN_IF_FAILED(add_d(out, "wakeups_per_s", wakeups_per_s));
+  HS_RETURN_IF_FAILED(add_b(out, "on_battery", on_battery));
+  HS_RETURN_IF_FAILED(add_d(out, "threshold", threshold));
+  return add(out, "duration_s", duration_s);
 }
 
 SRESULT FileAccessObserved::fields(Fields& out) const {

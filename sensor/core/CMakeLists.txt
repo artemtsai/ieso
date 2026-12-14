@@ -23,6 +23,7 @@ add_library(ieso_core STATIC
   src/runtime.cpp
   src/sha256.cpp
   src/spool.cpp
+  src/system_rules.cpp
   src/sresult.cpp
   src/time_util.cpp
   src/trace.cpp

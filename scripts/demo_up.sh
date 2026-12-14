@@ -4,6 +4,8 @@
 #
 #   scripts/demo_up.sh            # then click DemoApp's fault buttons, or: scripts/demo_fault.sh <fault>
 #   scripts/demo_up.sh --no-app   # same, without opening DemoApp at the end (for scripted runs)
+# All-process mode is on (crashes, power > 10 % CPU, memory growth for every process), with plain process names: the
+# demo's tenant opt-in. IESO_POWER_ALLOWLIST=Xcode,zoom.us keeps known-heavy apps out of power incidents.
 #   scripts/demo_up.sh --no-root  # run the sensor as you: no sudo, but watched files report changes only,
 #                                 # without reads or process names (fs_usage needs root)
 #
@@ -98,7 +100,8 @@ nohup ${RUN[@]+"${RUN[@]}"} "$SENSOR" --target DemoApp --data-dir "$DATA" --log-
   --backend https://localhost:4318 --control-plane https://localhost:8443 \
   --probe-key "$CERTS/probe-signing.pub.pem" --app-backend https://app-backend:9443/health \
   --demo-proxy http://localhost:8889 --app-backend-direct localhost:9443 \
-  --identity-key "$CERTS/identity-hmac.key" --file-watch-policy "$POLICY" >"$DATA/sensor.log" 2>&1 &
+  --identity-key "$CERTS/identity-hmac.key" --file-watch-policy "$POLICY" \
+  --system-wide --process-names plain --power-allowlist "${IESO_POWER_ALLOWLIST:-}" >"$DATA/sensor.log" 2>&1 &
 echo $! >"$DATA/sensor.pid"
 for _ in $(seq 1 30); do grep -q "backend reachable: online" "$DATA/sensor.log" 2>/dev/null && break; sleep 1; done
 if ! grep -q "backend reachable: online" "$DATA/sensor.log"; then

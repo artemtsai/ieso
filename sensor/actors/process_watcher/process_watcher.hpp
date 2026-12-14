@@ -128,13 +128,15 @@ class DiagnosticReportsSource final : public IEventSource {
    * @param[in] bus Bus; must outlive the source.
    * @param[in] factory Factory; must outlive the source.
    * @param[in] clock Wall time for report freshness; must outlive the source.
-   * @param[in] target_name Report file prefix.
+   * @param[in] target_name Report file prefix; "*" = every process (all-process mode, scope "system").
+   * @param[in] exclude_name With "*": reports of this process are skipped (the target has its own source).
    * @param[in] dirs Directories to watch.
    * @param[in] max_age Reports about crashes older than this (or older than start()) are ignored.
    */
   DiagnosticReportsSource(EventBus& bus, EventFactory& factory, const IClock& clock, std::string target_name,
                           std::vector<std::filesystem::path> dirs,
-                          std::chrono::milliseconds max_age = std::chrono::milliseconds(600000));
+                          std::chrono::milliseconds max_age = std::chrono::milliseconds(600000),
+                          std::string exclude_name = {});
   ~DiagnosticReportsSource() override;
   /// @copydoc IEventSource::start
   SRESULT start() override;
@@ -181,6 +183,7 @@ class DiagnosticReportsSource final : public IEventSource {
   EventFactory& factory_;                         ///< Factory.
   const IClock& clock_;                           ///< Wall time for report freshness.
   const std::string target_;                      ///< Target name.
+  const std::string exclude_;                     ///< With target_ "*": skip this process's reports.
   const std::chrono::milliseconds max_age_;       ///< Oldest crash accepted, relative to now.
   std::int64_t started_ms_ = 0;                   ///< Wall time of start() (epoch ms); 0 = not started.
   const std::vector<std::filesystem::path> dirs_; ///< Watched dirs.

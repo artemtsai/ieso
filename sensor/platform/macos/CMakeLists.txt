@@ -10,4 +10,4 @@ target_include_directories(ieso_macos PUBLIC include)
 find_package(CURL REQUIRED)
 target_link_libraries(ieso_macos PUBLIC ieso_core CURL::libcurl
   "-framework CoreFoundation" "-framework CoreServices" "-framework ApplicationServices"
-  "-framework CFNetwork" "-framework Security")
+  "-framework CFNetwork" "-framework Security" "-framework IOKit")

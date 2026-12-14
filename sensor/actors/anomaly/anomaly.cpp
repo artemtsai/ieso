@@ -148,9 +148,10 @@ SRESULT AnomalyActor::on_snapshot(const std::shared_ptr<const TelemetrySnapshotC
   return SRESULT::Ok;
 }
 
-SRESULT AnomalyActor::on_crash(const std::shared_ptr<const ProcessCrashDetected>& /*ev*/) {
+SRESULT AnomalyActor::on_crash(const std::shared_ptr<const ProcessCrashDetected>& ev) {
   std::chrono::steady_clock::time_point now;
   HS_RETURN_IF_FAILED(clock_.now_steady(now));
+  if (ev->scope == "system") return on_system_crash(*ev, now);  // another process: no target escalation
   crashes_.push_back(now);
   while (!crashes_.empty() && now - crashes_.front() > opts_.crash_loop_window) crashes_.pop_front();
   HS_RETURN_IF_FAILED(escalate("crash"));
@@ -158,6 +159,30 @@ SRESULT AnomalyActor::on_crash(const std::shared_ptr<const ProcessCrashDetected>
     (void)fire("crash_loop", static_cast<double>(crashes_.size()), 0, 0);  // NoOp when rate-limited
   }
   return SRESULT::Ok;
+}
+
+SRESULT AnomalyActor::on_system_crash(const ProcessCrashDetected& ev, std::chrono::steady_clock::time_point now) {
+  const std::string key = ev.process.empty() ? "unknown" : ev.process;
+  if (system_crashes_.size() >= kMaxCrashLoopProcesses && system_crashes_.count(key) == 0) {
+    system_crashes_.erase(system_crashes_.begin());  // bounded: forget the oldest-keyed process
+  }
+  auto& q = system_crashes_[key];
+  q.push_back(now);
+  while (!q.empty() && now - q.front() > opts_.crash_loop_window) q.pop_front();
+  if (q.size() < opts_.crash_loop_count) return SRESULT::Ok;
+  const auto it = last_fired_.find("crash_loop:" + key);
+  if (it != last_fired_.end() && now - it->second < opts_.refire_interval) return SRESULT::NoOp;
+  last_fired_["crash_loop:" + key] = now;
+  std::shared_ptr<ResourceAnomalyDetected> a;
+  HS_RETURN_IF_FAILED(factory_.make<ResourceAnomalyDetected>(a));
+  a->metric = "crash_loop";
+  a->value = static_cast<double>(q.size());
+  a->scope = "system";
+  a->process = key;
+  a->pid = ev.pid;
+  HS_TRACE_WARNING(kComponent, "CRASH LOOP: {} crashed {} times in {} min", key, q.size(),
+                   std::chrono::duration_cast<std::chrono::minutes>(opts_.crash_loop_window).count());
+  return bus_.post(std::move(a));
 }
 
 }  // namespace ieso

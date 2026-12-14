@@ -346,3 +346,40 @@ TEST(PiiFilterIdentity, FileAccessStampedWithAccessor) {
   ASSERT_EQ(f.sanitize(*hang, env), SRESULT::Ok);
   EXPECT_NE(env->data_json.find(jsmith), std::string::npos);
 }
+
+/// All-process mode: other processes' names leave the Mac only with the opt-in; otherwise keyed hashes, no backtrace.
+TEST(PiiFilterProcessNames, HashedUnlessOptIn) {
+  Rig rig;
+  std::shared_ptr<ProcessCrashDetected> crash;
+  ASSERT_EQ(rig.factory.make<ProcessCrashDetected>(crash), SRESULT::Ok);
+  crash->scope = "system";
+  crash->process = "HealthDiary";
+  crash->bundle_id = "com.example.healthdiary";
+  crash->faulting_module = "HealthDiary";
+  crash->offset = 0x1a2;
+  crash->exception_type = "EXC_BAD_ACCESS";
+  crash->report_path = "/Library/Logs/DiagnosticReports/HealthDiary-x.ips";
+  crash->backtrace = "0 HealthDiary +0x1a2\n";
+
+  PiiFilter hashed(rig.bus, rig.factory, Redactor("salt"), stamping(nullptr));
+  std::shared_ptr<CloudEventSanitized> env;
+  ASSERT_EQ(hashed.sanitize(*crash, env), SRESULT::Ok);
+  EXPECT_EQ(env->data_json.find("HealthDiary"), std::string::npos) << env->data_json;
+  EXPECT_EQ(env->data_json.find("healthdiary"), std::string::npos);
+  EXPECT_EQ(env->data_json.find("backtrace"), std::string::npos);
+  EXPECT_NE(env->data_json.find("\"process\":\"proc-"), std::string::npos);
+  EXPECT_NE(env->data_json.find("+0x1a2 EXC_BAD_ACCESS"), std::string::npos);  // still groupable
+
+  IdentityStamping plain = stamping(nullptr);
+  plain.plain_process_names = true;
+  PiiFilter optin(rig.bus, rig.factory, Redactor("salt"), plain);
+  ASSERT_EQ(optin.sanitize(*crash, env), SRESULT::Ok);
+  EXPECT_NE(env->data_json.find("\"process\":\"HealthDiary\""), std::string::npos);
+  EXPECT_NE(env->data_json.find("HealthDiary+0x1a2 EXC_BAD_ACCESS"), std::string::npos);
+
+  crash->scope = "target";  // the target app is always named (it's the monitored app)
+  crash->process = "";
+  crash->faulting_module = "DemoApp";
+  ASSERT_EQ(hashed.sanitize(*crash, env), SRESULT::Ok);
+  EXPECT_NE(env->data_json.find("DemoApp+0x1a2"), std::string::npos);
+}

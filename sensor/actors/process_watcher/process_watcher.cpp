@@ -164,8 +164,9 @@ SRESULT CrashExitTracker::due(std::chrono::steady_clock::time_point now, std::ch
 
 DiagnosticReportsSource::DiagnosticReportsSource(EventBus& bus, EventFactory& factory, const IClock& clock,
                                                  std::string target_name, std::vector<std::filesystem::path> dirs,
-                                                 std::chrono::milliseconds max_age)
-    : bus_(bus), factory_(factory), clock_(clock), target_(std::move(target_name)), max_age_(max_age),
+                                                 std::chrono::milliseconds max_age, std::string exclude_name)
+    : bus_(bus), factory_(factory), clock_(clock), target_(std::move(target_name)), exclude_(std::move(exclude_name)),
+      max_age_(max_age),
       dirs_(std::move(dirs)) {}
 
 DiagnosticReportsSource::~DiagnosticReportsSource() { (void)stop(); }
@@ -224,9 +225,12 @@ SRESULT DiagnosticReportsSource::stop() {
 SRESULT DiagnosticReportsSource::offer(const std::string& path) {
   const auto slash = path.find_last_of('/');
   const std::string base = slash == std::string::npos ? path : path.substr(slash + 1);
-  const std::string prefix = target_ + "-";
-  if (base.compare(0, prefix.size(), prefix) != 0 || base.size() < 4 || base.substr(base.size() - 4) != ".ips") {
-    return SRESULT::NoOp;
+  if (base.size() < 4 || base.substr(base.size() - 4) != ".ips") return SRESULT::NoOp;
+  if (target_ == "*") {  // all-process mode: every report except the target's (it has its own source)
+    if (!exclude_.empty() && base.compare(0, exclude_.size() + 1, exclude_ + "-") == 0) return SRESULT::NoOp;
+  } else {
+    const std::string prefix = target_ + "-";
+    if (base.compare(0, prefix.size(), prefix) != 0) return SRESULT::NoOp;
   }
   if (path.find("/Retired/") != std::string::npos) return SRESULT::NoOp;  // macOS moved an already-seen report
   std::lock_guard lock(mu_);
@@ -288,6 +292,11 @@ SRESULT DiagnosticReportsSource::try_parse(const std::string& path) {
   ev->exception_codes = r.exception_codes;
   ev->app_version = r.app_version;
   ev->crashed_thread = r.crashed_thread;
+  if (target_ == "*") {  // all-process mode: name the process; consumers keep target-only reactions to "target"
+    ev->scope = "system";
+    ev->process = r.proc_name;
+    ev->bundle_id = r.bundle_id;
+  }
   for (std::size_t i = 0; i < r.backtrace.size(); ++i) {  // bounded by kMaxCrashFrames
     const auto& fr = r.backtrace[i];
     ev->backtrace += fmt::format("{} {} +0x{:x}", i, fr.image, fr.offset);

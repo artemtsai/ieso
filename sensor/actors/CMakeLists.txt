@@ -18,6 +18,7 @@ if(APPLE)
     file_watcher/file_watcher.cpp
     log_collector/log_collector.cpp
     process_watcher/process_watcher.cpp
+    system_monitor/system_monitor.cpp
     resource_sampler/resource_sampler.cpp
     ui_observer/ui_observer.cpp)
   target_link_libraries(ieso_actors_macos PUBLIC ieso_actors ieso_macos)

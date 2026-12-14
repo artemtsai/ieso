@@ -45,6 +45,7 @@
 #include "spooler/spooler.hpp"
 #if IESO_HAVE_MACOS
 #include "file_watcher/file_watcher.hpp"
+#include "system_monitor/system_monitor.hpp"
 #include "log_collector/log_collector.hpp"
 #include "ieso/macos/ecdsa_probe_verifier.hpp"
 #include "ieso/macos/macos_identity_source.hpp"
@@ -225,6 +226,11 @@ struct Args {
   std::string app_backend_direct;   ///< "host:port" for the probe's direct (no-proxy) path.
   std::string identity_key;         ///< FR-18 tenant identity key file; empty = no user/group refs (fails closed).
   std::string file_watch_policy;    ///< FR-19 watched-file policy (`{"paths": [...]}`); empty = no file watching.
+  bool system_wide = false;         ///< All-process mode: crashes, power and memory growth for every process.
+  bool plain_process_names = false; ///< Tenant opt-in: other processes' names in plain text (default: keyed hashes).
+  double power_threshold = 10.0;    ///< Power incident: CPU % of one core, sustained (AC).
+  double power_threshold_battery = 10.0;  ///< Same on battery.
+  std::string power_allowlist;      ///< Comma-separated process names that never raise power incidents.
 };
 
 /**
@@ -267,6 +273,19 @@ ieso::SRESULT parse_args(int argc, char** argv, Args& out) {
       out.identity_key = argv[++i];
     } else if (a == "--file-watch-policy" && has_value) {
       out.file_watch_policy = argv[++i];
+    } else if (a == "--system-wide") {
+      out.system_wide = true;
+    } else if (a == "--process-names" && has_value) {
+      const std::string v = argv[++i];
+      if (v != "plain" && v != "hashed") return SRESULT::InvalidArgument;
+      out.plain_process_names = v == "plain";
+    } else if ((a == "--power-threshold" || a == "--power-threshold-battery") && has_value) {
+      char* end = nullptr;
+      const double v = std::strtod(argv[++i], &end);
+      if (end == nullptr || *end != '\0' || v <= 0 || v > 10000) return SRESULT::InvalidArgument;
+      (a == "--power-threshold" ? out.power_threshold : out.power_threshold_battery) = v;
+    } else if (a == "--power-allowlist" && has_value) {
+      out.power_allowlist = argv[++i];
     } else if (a == "--log-level" && has_value) {
       const std::string l = argv[++i];
       const std::array<std::pair<const char*, ieso::trace::Level>, 6> names = {{{"fatal", ieso::trace::Level::Fatal},
@@ -427,8 +446,28 @@ ieso::SRESULT run_agent(const Args& args) {
   HS_TRACE_INFO(kComponent, "running as {}", geteuid() == 0 ? "root (log escalation, fs_usage available)" : "the user");
   macos::FileWatcherOptions fopts;
   fopts.policy_file = args.file_watch_policy;
+  macos::SystemMonitorOptions sopts_sys;  // all-process mode (scale plan phases 1-2)
+  sopts_sys.exclude_name = args.target;
+  sopts_sys.report_dirs = wopts.report_dirs;
+  if (sopts_sys.report_dirs.empty()) {
+    if (const char* home = std::getenv("HOME")) {
+      sopts_sys.report_dirs.emplace_back(std::filesystem::path(home) / "Library/Logs/DiagnosticReports");
+    }
+    sopts_sys.report_dirs.emplace_back("/Library/Logs/DiagnosticReports");
+  }
+  sopts_sys.power.threshold_ac = args.power_threshold;
+  sopts_sys.power.threshold_battery = args.power_threshold_battery;
+  for (std::size_t b = 0; b <= args.power_allowlist.size();) {  // split on commas, bounded by the string
+    const std::size_t e = std::min(args.power_allowlist.find(',', b), args.power_allowlist.size());
+    if (e > b) {
+      sopts_sys.power.allowlist.insert(args.power_allowlist.substr(b, e - b));
+      sopts_sys.growth.allowlist.insert(args.power_allowlist.substr(b, e - b));
+    }
+    b = e + 1;
+  }
 
   IdentityStamping identity;  // FR-18: pseudonymous user/group refs on detections, only with a tenant key
+  identity.plain_process_names = args.plain_process_names;
   if (!args.identity_key.empty()) {
     HS_RETURN_IF_FAILED(load_identity_key(args.identity_key, identity.key));
     identity.source = std::make_shared<macos::MacosIdentitySource>();
@@ -470,6 +509,11 @@ ieso::SRESULT run_agent(const Args& args) {
   HS_RETURN_IF_FAILED(runtime.add(std::make_shared<macos::LogCollectorActor>(bus, factory, args.target)));
   HS_RETURN_IF_FAILED(runtime.add(std::make_shared<macos::UiObserverActor>(bus, factory)));
   HS_RETURN_IF_FAILED(runtime.add(std::make_shared<macos::FileWatcherActor>(bus, factory, clock, fopts)));
+  if (args.system_wide) {
+    HS_RETURN_IF_FAILED(runtime.add(std::make_shared<macos::SystemMonitorActor>(bus, factory, clock, sopts_sys)));
+    HS_TRACE_INFO(kComponent, "process names of other processes: {}",
+                  args.plain_process_names ? "plain (tenant opt-in)" : "keyed hashes (default)");
+  }
   HS_RETURN_IF_FAILED(runtime.start());
   if (args.backend.empty()) HS_RETURN_IF_FAILED(set_network(bus, factory, true));  // the file outbox is always reachable
   HS_TRACE_INFO(kComponent, "ieso-sensor running: target='{}' endpoint={} data='{}' (Ctrl-C to stop)", args.target,
@@ -502,7 +546,9 @@ int main(int argc, char** argv) {
         "                      --control-plane https://localhost:8443 --collector-health https://localhost:13133/]\n"
         "                     [--probe-key backend/certs/out/probe-signing.pub.pem --app-backend URL --demo-proxy URL\n"
         "                      --app-backend-direct host:port] [--identity-key backend/certs/out/identity-hmac.key]\n"
-        "                     [--file-watch-policy ~/Library/Application\\ Support/ieso/file-watch.json]\n",
+        "                     [--file-watch-policy ~/Library/Application\\ Support/ieso/file-watch.json]\n"
+        "                     [--system-wide [--process-names plain|hashed] [--power-threshold 10]\n"
+        "                      [--power-threshold-battery 10] [--power-allowlist Xcode,zoom.us]]\n",
         stderr);
     return 2;
   }
