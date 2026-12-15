@@ -365,7 +365,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "{service_name=\"ieso-detections\", service_instance_id=~\"$endpoint\"} | event_type=\"com.ieso.Detection\" |= \"$detection\"",
+          "expr": "{service_name=\"ieso-detections\", service_instance_id=~\"$endpoint\"} | event_type=\"com.ieso.Detection\" |~ `(?i)${detection:regex}`",
           "queryType": "range"
         }
       ],

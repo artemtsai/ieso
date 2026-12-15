@@ -9,7 +9,7 @@ os.environ["IESO_NO_DEFAULT_APP"] = "1"
 
 from fastapi.testclient import TestClient
 
-from app.main import Index, MemoryStore, create_app, flatten_graph
+from app.main import Index, MemoryStore, create_app, flatten_graph, match_graph_endpoint
 
 CERT = {"X-Client-CN": "ep-demo", "X-Client-Org": "tenant-demo"}
 T0 = 1_765_000_000_000
@@ -304,3 +304,21 @@ def test_node_gpu_and_power():
     assert n["p:3"]["detail__power"] == "80 mW"
     assert n["p:4"]["detail__gpu"] == "n/a" and n["p:4"]["detail__power"] == "n/a"
     assert n["r/1.2.3.4"]["detail__gpu"] == "" and n["r/1.2.3.4"]["detail__power"] == ""
+
+
+def test_filters_ignore_case():
+    """Focus, kinds, endpoint selection and incident process names match whatever the case."""
+    g = {"ts": 1, "nodes": [{"id": "p:1", "kind": "process", "name": "DemoApp", "pid": 1, "uid": 501},
+                            {"id": "p:2", "kind": "process", "name": "helper", "pid": 2, "uid": 501},
+                            {"id": "p:3", "kind": "process", "name": "other", "pid": 3, "uid": 501}],
+         "edges": [{"source": "p:1", "target": "p:2", "kind": "unix", "label": "", "count": 1},
+                   {"source": "p:3", "target": "p:2", "kind": "pipe", "label": "", "count": 1}]}
+    ids = lambda flat: {n["id"] for n in flat["nodes"]}
+    assert ids(flatten_graph(g, [], focus="demoapp")) == {"p:1", "p:2"}
+    assert ids(flatten_graph(g, [], focus="  DEMOAPP ")) == {"p:1", "p:2"}
+    assert ids(flatten_graph(g, [], kinds={"PIPE"})) == {"p:2", "p:3"}
+    inc = [{"id": "i1", "time": "2026-01-01T00:00:00Z", "kind": "crash", "data": {"process": "demoapp"}}]
+    hot = {n["id"]: n["detail__incident"] for n in flatten_graph(g, inc)["nodes"]}
+    assert hot["p:1"] == "yes" and hot["p:2"] == "no"
+    assert match_graph_endpoint("EP-Demo", ["ep-demo", "ep-other"]) == ("ep-demo", "")
+    assert match_graph_endpoint("EP-D.*", ["ep-demo", "ep-other"]) == ("ep-demo", "")

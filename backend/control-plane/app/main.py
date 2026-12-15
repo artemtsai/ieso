@@ -170,9 +170,12 @@ def match_graph_endpoint(selection: str, known: list[str]) -> tuple[Optional[str
     """A Grafana endpoint selection -> the one endpoint whose graph to show.
 
     The endpoint timeline's dropdown defaults to All, which Grafana sends as a regex (".+") or a list ("{a,b}").
-    One matching endpoint with graphs is used; several get a reason instead of a guess."""
+    One matching endpoint with graphs is used; several get a reason instead of a guess. Case-insensitive."""
     if selection in known:
         return selection, ""
+    same = [e for e in known if e.casefold() == selection.strip().casefold()]
+    if len(same) == 1:
+        return same[0], ""
     s = selection.strip()
     if s in ("", "$__all", "All"):
         s = ".*"
@@ -181,9 +184,9 @@ def match_graph_endpoint(selection: str, known: list[str]) -> tuple[Optional[str
     patterns = []
     for p in re.split(r"[,|]", s):
         try:
-            patterns.append(re.compile(p))
+            patterns.append(re.compile(p, re.IGNORECASE))
         except re.error:
-            patterns.append(re.compile(re.escape(p)))
+            patterns.append(re.compile(re.escape(p), re.IGNORECASE))
     hits = [e for e in known if any(p.fullmatch(e) for p in patterns)]
     if len(hits) == 1:
         return hits[0], ""
@@ -293,27 +296,31 @@ def flatten_graph(graph: dict, incidents: list[dict], kinds: Optional[set] = Non
     processes into the view by themselves. people_only: user nodes for people only, not system accounts.
     user_processes: only processes people own; remote hosts and files left without an edge go with them.
     incidents_only: 1 = only processes with an incident in the window (and the edges between them), 2 = those
-    and their direct neighbours."""
+    and their direct neighbours. Names (focus, kinds, incident processes) match case-insensitively."""
     nodes = {n["id"]: n for n in graph.get("nodes", [])}
     hot_pids = {int(i["data"].get("pid") or 0) for i in incidents}
-    hot_names = {i["data"].get("process") for i in incidents if i["data"].get("process")}
+    fold = lambda v: str(v or "").strip().casefold()
+    hot_names = {fold(i["data"].get("process")) for i in incidents if i["data"].get("process")}
     hot_ids = {i for i, n in nodes.items() if n.get("kind") == "process"
-               and (int(n.get("pid") or 0) in hot_pids or n.get("name") in hot_names)}
+               and (int(n.get("pid") or 0) in hot_pids or fold(n.get("name")) in hot_names)}
     latest: dict[str, dict] = {}  # node id -> its latest incident with a detection (the node menu opens it)
     for inc in sorted((i for i in incidents if i.get("kind") in DETECTION_KINDS), key=lambda i: i.get("time", "")):
         d = inc["data"]
         for i in hot_ids:
             n = nodes[i]
-            if int(n.get("pid") or 0) == int(d.get("pid") or -1) or (d.get("process") and n.get("name") == d["process"]):
+            if int(n.get("pid") or 0) == int(d.get("pid") or -1) or (d.get("process") and fold(n.get("name")) == fold(d["process"])):
                 latest[i] = inc
     ts = int(graph.get("ts") or 0)
     system_procs = {i for i, n in nodes.items() if n.get("kind") == "process" and not is_person_uid(n.get("uid"))} \
         if user_processes else set()
+    kinds = {fold(k) for k in kinds} if kinds else kinds
     edges = [e for e in graph.get("edges", []) if (not kinds or e["kind"] in kinds)
              and not (hide_parent and e["kind"] == "parent")
              and e["source"] not in system_procs and e["target"] not in system_procs]
     if focus:  # a process (by name or pid) and its direct neighbours
-        seeds = {i for i, n in nodes.items() if n.get("name") == focus or str(n.get("pid")) == focus or i == focus}
+        want = fold(focus)
+        seeds = {i for i, n in nodes.items()
+                 if fold(n.get("name")) == want or str(n.get("pid")) == want or fold(i) == want}
         edges = [e for e in edges if e["source"] in seeds or e["target"] in seeds]
     used = {e["source"] for e in edges} | {e["target"] for e in edges}
     if not hide_parent and not kinds and not focus:
@@ -1006,9 +1013,9 @@ def create_app(index: Index, store: BundleStore, signer: Optional[ProbeSigner] =
                 else {"ts": 0, "truncated": 0, "nodes": [], "edges": []}
         iso = lambda ms: datetime.fromtimestamp(ms / 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
         incidents = index.incidents_between(endpoint, iso(at_ms - GRAPH_INCIDENT_WINDOW_MS), iso(at_ms) + "Z")
-        wanted = {k for k in kinds.split(",") if k and k not in ("$__all", "All")}
+        wanted = {k.strip().lower() for k in kinds.split(",") if k.strip() and k.strip().lower() not in ("$__all", "all")}
         tenant = graph.get("tenant", "")
-        flat = flatten_graph(graph, incidents, wanted or None, process if process not in ("$__all", "All") else "",
+        flat = flatten_graph(graph, incidents, wanted or None, process if process.strip().lower() not in ("$__all", "all") else "",
                              bool(hide_parent), lambda name: index.resolve_graph_user(tenant, name),
                              bool(people_only), bool(user_processes), incidents_only)
         if table in ("nodes", "edges") and not flat["nodes"]:

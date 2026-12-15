@@ -385,7 +385,8 @@ portable builder (`ieso/core/process_graph.hpp`) turns that into a graph.
   - The control plane keeps snapshots for 24 h (gzipped, per endpoint).
   - `GET /v1/admin/graph?endpoint=&at=` flattens the snapshot at or before `at` for Grafana's Node Graph panel,
     with edge colors per kind and nodes in red when that process had an incident in the 15 minutes before.
-  - Filters: `kinds`, `process` (a node and its neighbors) and `hide_parent`.
+  - Filters: `kinds`, `process` (a node and its neighbors) and `hide_parent`. Names and the endpoint match
+    case-insensitively, and so does the Detections filter a node link opens.
 - **Grafana.** The **Ieso - asset graph** dashboard reads the API through the Infinity data source. Its time range
   picks the snapshot, so you can go back to the moment of an incident. To scroll through time, a **step bar**
   (−10 min, previous, next, +10 min, latest) and a **timeline** (processes, links and incidents per snapshot; click
