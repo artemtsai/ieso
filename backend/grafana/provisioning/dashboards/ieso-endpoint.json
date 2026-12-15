@@ -42,6 +42,56 @@
         "options": [],
         "hide": 0,
         "description": "Set by clicking a report; clear it to show every report's evidence chain."
+      },
+      {
+        "name": "people_only",
+        "label": "People only (hide system accounts)",
+        "type": "custom",
+        "query": "no : 0,yes : 1",
+        "hide": 0,
+        "multi": false,
+        "includeAll": false,
+        "current": {
+          "text": "yes",
+          "value": "1"
+        },
+        "options": [
+          {
+            "text": "no",
+            "value": "0",
+            "selected": false
+          },
+          {
+            "text": "yes",
+            "value": "1",
+            "selected": true
+          }
+        ]
+      },
+      {
+        "name": "user_procs",
+        "label": "User processes only",
+        "type": "custom",
+        "query": "no : 0,yes : 1",
+        "hide": 0,
+        "multi": false,
+        "includeAll": false,
+        "current": {
+          "text": "yes",
+          "value": "1"
+        },
+        "options": [
+          {
+            "text": "no",
+            "value": "0",
+            "selected": false
+          },
+          {
+            "text": "yes",
+            "value": "1",
+            "selected": true
+          }
+        ]
       }
     ]
   },
@@ -180,6 +230,19 @@
   },
   "panels": [
     {
+      "id": 23,
+      "type": "row",
+      "title": "CPU",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
       "id": 1,
       "type": "timeseries",
       "title": "CPU % (target app)",
@@ -189,7 +252,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 0,
+        "y": 1,
         "w": 24,
         "h": 8
       },
@@ -212,6 +275,19 @@
       ]
     },
     {
+      "id": 24,
+      "type": "row",
+      "title": "Detections",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 9,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
       "id": 21,
       "type": "table",
       "title": "Detections (who was affected)",
@@ -222,7 +298,7 @@
       "description": "One row per detection on this endpoint, with the person who was running the app (FR-18). The Mac sends only pseudonymous HMAC refs; the control plane resolves them from the directory. 'unknown user (ref \u2026)' means the ref isn't in the directory yet. Click a row's incident to open its evidence chain. Colors match the markers on the charts; green Data Protection rows are watched-file accesses (FR-19), blue Behavior rows robot actions (FR-20), pink Power rows processes over the CPU threshold (all-process mode). Process names the process (\"watched app\" for the target).",
       "gridPos": {
         "x": 0,
-        "y": 8,
+        "y": 10,
         "w": 24,
         "h": 10
       },
@@ -479,6 +555,19 @@
       }
     },
     {
+      "id": 25,
+      "type": "row",
+      "title": "Investigation reports",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 20,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
       "id": 7,
       "type": "table",
       "title": "Investigation reports (remote, no customer involved)",
@@ -489,7 +578,7 @@
       "description": "One row per report, with the affected user (FR-18). Click an incident or root cause to open its evidence chain, or a reasoner to open the round-by-round reasoning trace. Pushed to Loki by the control plane when the report is stored. Colors match the incident markers on the charts: purple network/TLS, yellow permission, red crash/app bug, light blue hang/OS regression, dark orange resource, gray unknown.",
       "gridPos": {
         "x": 0,
-        "y": 18,
+        "y": 21,
         "w": 24,
         "h": 12
       },
@@ -825,6 +914,268 @@
       }
     },
     {
+      "id": 26,
+      "type": "row",
+      "title": "Asset graph",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 33,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 22,
+      "type": "nodeGraph",
+      "title": "Asset graph: process interactions at the end of the time range (full view: Asset graph link, top right)",
+      "datasource": {
+        "type": "yesoreyeram-infinity-datasource",
+        "uid": "ieso-api"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 34,
+        "w": 24,
+        "h": 20
+      },
+      "description": "Nodes: processes (blue; red = incident in the last 15 min), remote hosts (orange, IPs hashed), shared files (green). Edge colors: parent gray, Unix socket purple, pipe blue, loopback teal, network orange, file green. Click a node for links; set 'Focus process' to see one process and its neighbours.",
+      "targets": [
+        {
+          "refId": "nodes",
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "ieso-api"
+          },
+          "type": "json",
+          "source": "url",
+          "parser": "backend",
+          "format": "node-graph-nodes",
+          "url": "http://control-plane:8000/v1/admin/graph",
+          "url_options": {
+            "method": "GET",
+            "params": [
+              {
+                "key": "endpoint",
+                "value": "$endpoint"
+              },
+              {
+                "key": "at",
+                "value": "${__to}"
+              },
+              {
+                "key": "kinds",
+                "value": "owner,unix,pipe,loopback,network"
+              },
+              {
+                "key": "process",
+                "value": ""
+              },
+              {
+                "key": "hide_parent",
+                "value": "1"
+              },
+              {
+                "key": "table",
+                "value": "nodes"
+              },
+              {
+                "key": "people_only",
+                "value": "$people_only"
+              },
+              {
+                "key": "user_processes",
+                "value": "$user_procs"
+              }
+            ]
+          },
+          "root_selector": "",
+          "columns": [
+            {
+              "selector": "id",
+              "text": "id",
+              "type": "string"
+            },
+            {
+              "selector": "title",
+              "text": "title",
+              "type": "string"
+            },
+            {
+              "selector": "subtitle",
+              "text": "subtitle",
+              "type": "string"
+            },
+            {
+              "selector": "mainstat",
+              "text": "mainstat",
+              "type": "string"
+            },
+            {
+              "selector": "secondarystat",
+              "text": "secondarystat",
+              "type": "string"
+            },
+            {
+              "selector": "color",
+              "text": "color",
+              "type": "string"
+            },
+            {
+              "selector": "icon",
+              "text": "icon",
+              "type": "string"
+            },
+            {
+              "selector": "nodeRadius",
+              "text": "nodeRadius",
+              "type": "number"
+            },
+            {
+              "selector": "detail__name",
+              "text": "detail__name",
+              "type": "string"
+            },
+            {
+              "selector": "detail__links",
+              "text": "detail__links",
+              "type": "number"
+            },
+            {
+              "selector": "detail__kind",
+              "text": "detail__kind",
+              "type": "string"
+            },
+            {
+              "selector": "detail__uid",
+              "text": "detail__uid",
+              "type": "string"
+            },
+            {
+              "selector": "detail__incident",
+              "text": "detail__incident",
+              "type": "string"
+            }
+          ]
+        },
+        {
+          "refId": "edges",
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "ieso-api"
+          },
+          "type": "json",
+          "source": "url",
+          "parser": "backend",
+          "format": "node-graph-edges",
+          "url": "http://control-plane:8000/v1/admin/graph",
+          "url_options": {
+            "method": "GET",
+            "params": [
+              {
+                "key": "endpoint",
+                "value": "$endpoint"
+              },
+              {
+                "key": "at",
+                "value": "${__to}"
+              },
+              {
+                "key": "kinds",
+                "value": "owner,unix,pipe,loopback,network"
+              },
+              {
+                "key": "process",
+                "value": ""
+              },
+              {
+                "key": "hide_parent",
+                "value": "1"
+              },
+              {
+                "key": "table",
+                "value": "edges"
+              },
+              {
+                "key": "people_only",
+                "value": "$people_only"
+              },
+              {
+                "key": "user_processes",
+                "value": "$user_procs"
+              }
+            ]
+          },
+          "root_selector": "",
+          "columns": [
+            {
+              "selector": "id",
+              "text": "id",
+              "type": "string"
+            },
+            {
+              "selector": "source",
+              "text": "source",
+              "type": "string"
+            },
+            {
+              "selector": "target",
+              "text": "target",
+              "type": "string"
+            },
+            {
+              "selector": "mainstat",
+              "text": "mainstat",
+              "type": "string"
+            },
+            {
+              "selector": "color",
+              "text": "color",
+              "type": "string"
+            },
+            {
+              "selector": "detail__kind",
+              "text": "detail__kind",
+              "type": "string"
+            }
+          ]
+        }
+      ],
+      "options": {
+        "nodes": {},
+        "edges": {}
+      },
+      "fieldConfig": {
+        "defaults": {
+          "links": [
+            {
+              "title": "Focus the graph on ${__data.fields.detail__name}",
+              "url": "/d/ieso-asset-graph/ieso-asset-graph?orgId=1&${endpoint:queryparam}&var-process=${__data.fields.detail__name}&${__url_time_range}"
+            },
+            {
+              "title": "Detections for ${__data.fields.detail__name}",
+              "url": "/d/ieso-endpoint/ieso-endpoint-timeline?orgId=1&var-endpoint=${endpoint}&${__url_time_range}"
+            }
+          ]
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 27,
+      "type": "row",
+      "title": "Evidence chain",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 54,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
       "id": 8,
       "type": "logs",
       "title": "Investigation evidence chain ${incident}",
@@ -835,7 +1186,7 @@
       "description": "Root cause, reasoner and the evidence chain of each report, newest first. With an incident selected (a click in either table), the detection itself is shown too, so file accesses, behaviors and not-yet-investigated incidents always have details.",
       "gridPos": {
         "x": 0,
-        "y": 30,
+        "y": 55,
         "w": 24,
         "h": 13
       },
@@ -869,6 +1220,19 @@
       }
     },
     {
+      "id": 28,
+      "type": "row",
+      "title": "Incidents",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 68,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
       "id": 5,
       "type": "logs",
       "title": "Incidents (hang, crash, anomaly, dialog, bundle)",
@@ -878,7 +1242,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 43,
+        "y": 69,
         "w": 24,
         "h": 8
       },
@@ -899,6 +1263,19 @@
       ]
     },
     {
+      "id": 29,
+      "type": "row",
+      "title": "Sanitized events (what left the Mac)",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 77,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
       "id": 6,
       "type": "logs",
       "title": "All sanitized events (app logs, lifecycle, incidents)",
@@ -908,7 +1285,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 51,
+        "y": 78,
         "w": 24,
         "h": 10
       },
@@ -935,7 +1312,7 @@
       "collapsed": true,
       "gridPos": {
         "x": 0,
-        "y": 61,
+        "y": 88,
         "w": 24,
         "h": 1
       },
@@ -951,7 +1328,7 @@
           "description": "Per round: Claude's thinking summary (the API returns a summary, never the raw chain of thought), the hypotheses it returned, what the policy layer approved or rejected, and the probe results that fed the next round. Opened from a Reasoner cell in the reports table; Esc returns to the dashboard.",
           "gridPos": {
             "x": 0,
-            "y": 62,
+            "y": 89,
             "w": 24,
             "h": 22
           },
@@ -975,6 +1352,20 @@
           }
         }
       ]
+    }
+  ],
+  "links": [
+    {
+      "title": "Asset graph",
+      "type": "link",
+      "icon": "dashboard",
+      "tooltip": "Every process and how they interact (FR-23)",
+      "url": "/d/ieso-asset-graph/ieso-asset-graph",
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false,
+      "asDropdown": false,
+      "tags": []
     }
   ]
 }

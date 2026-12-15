@@ -5,6 +5,7 @@
 #include "ui_observer/ui_observer.hpp"
 
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "ieso/core/trace.hpp"
@@ -281,7 +282,11 @@ SRESULT AxDialogSource::loop() {
         }
       }
     }
-    (void)CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.25, false);  // dispatches AXObserver callbacks
+    // Dispatches AXObserver callbacks. With no observer attached (target not running) the run loop has no
+    // sources and returns at once: wait the interval instead, or this loop spins a core.
+    if (CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.25, false) == kCFRunLoopRunFinished) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    }
     const auto now = std::chrono::steady_clock::now();
     while (!windows_.empty() && now - windows_.front().second >= opts_.dialog_settle) {
       auto w = std::move(windows_.front().first);

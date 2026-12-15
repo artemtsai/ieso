@@ -19,6 +19,7 @@
 #include "ieso/core/actor.hpp"
 #include "ieso/core/event_factory.hpp"
 #include "ieso/core/identity_source.hpp"
+#include "ieso/core/process_graph.hpp"
 #include "ontology/events.hpp"
 #include "ieso/core/redactor.hpp"
 
@@ -116,6 +117,23 @@ class PiiFilter final : public Actor {
    * @return SRESULT::Ok, or the identity source's failure (NotFound when the process exited).
    */
   SRESULT refs_for(std::int64_t pid, std::string& user, std::string& groups, std::vector<std::string>& names);
+
+  /**
+   * @brief Keyed pseudonym of a process name: "proc-<12 hex>", or "unmanaged process" without a key.
+   * @param[in] name Process name. @param[out] out Pseudonym.
+   * @return SRESULT::Ok.
+   */
+  SRESULT pseudonym(const std::string& name, std::string& out) const;
+
+  /**
+   * @brief Name a graph user node leaves the Mac with (FR-18): system accounts (uid < 500, or nobody) as they are; people as
+   *        "user-<24 hex>" (the first 24 chars of their user_ref, which the control plane resolves from its
+   *        directory), or "unidentified user" without a key.
+   * @param[in] user User node. @param[out] out Name.
+   * @return SRESULT::Ok.
+   * @note 24 hex chars, not 32: the redactor treats runs of 32+ hex chars as secrets.
+   */
+  SRESULT user_alias(const GraphNode& user, std::string& out) const;
 
   /**
    * @brief Pseudonymizes other processes' names in a system-scope event (unless the opt-in is on).

@@ -185,6 +185,13 @@ SRESULT ResourceAnomalyDetected::fields(Fields& out) const {
   return add(out, "pid", pid);
 }
 
+SRESULT ProcessGraphSnapshot::fields(Fields& out) const {
+  HS_RETURN_IF_FAILED(add(out, "graph", graph));  // redacted (home paths, IPs hashed), not truncated like free text
+  HS_RETURN_IF_FAILED(add(out, "nodes", nodes));
+  HS_RETURN_IF_FAILED(add(out, "edges", edges));
+  return add(out, "truncated", truncated);
+}
+
 SRESULT PowerAnomalyDetected::fields(Fields& out) const {
   HS_RETURN_IF_FAILED(add(out, "phase", phase));
   HS_RETURN_IF_FAILED(add(out, "scope", std::string("system")));

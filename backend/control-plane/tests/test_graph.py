@@ -1,0 +1,184 @@
+"""FR-23: asset-graph snapshots are stored per endpoint, served for Grafana's Node Graph, with time travel,
+an incident overlay and filters."""
+
+import json
+import os
+from datetime import datetime, timezone
+
+os.environ["IESO_NO_DEFAULT_APP"] = "1"
+
+from fastapi.testclient import TestClient
+
+from app.main import Index, MemoryStore, create_app, flatten_graph
+
+CERT = {"X-Client-CN": "ep-demo", "X-Client-Org": "tenant-demo"}
+T0 = 1_765_000_000_000
+
+
+def snapshot(ts: int, extra_edges=()):
+    graph = {"ts": ts, "truncated": 0,
+             "nodes": [{"id": "p:1", "kind": "process", "name": "launchd", "pid": 1, "uid": 0},
+                       {"id": "p:100", "kind": "process", "name": "DemoApp", "pid": 100, "uid": 501},
+                       {"id": "p:200", "kind": "process", "name": "dbserver", "pid": 200, "uid": 501},
+                       {"id": "r:ip:abcd1234", "kind": "remote", "name": "ip:abcd1234"}],
+             "edges": [{"source": "p:1", "target": "p:100", "kind": "parent", "label": "", "count": 1},
+                       {"source": "p:1", "target": "p:200", "kind": "parent", "label": "", "count": 1},
+                       {"source": "p:100", "target": "p:200", "kind": "unix", "label": "", "count": 2},
+                       {"source": "p:100", "target": "r:ip:abcd1234", "kind": "network", "label": ":443", "count": 1},
+                       *extra_edges]}
+    return {"specversion": "1.0", "id": f"g{ts}", "source": "ieso://endpoint/ep-demo",
+            "type": "com.ieso.ProcessGraphSnapshot", "data": {"graph": json.dumps(graph), "nodes": 4, "edges": 4}}
+
+
+def iso(ms: int) -> str:
+    return datetime.fromtimestamp(ms / 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+def client(tmp_path):
+    return TestClient(create_app(Index(str(tmp_path / "i.db")), MemoryStore()))
+
+
+def test_store_and_flatten(tmp_path):
+    c = client(tmp_path)
+    r = c.post("/v1/graph", headers=CERT, json=snapshot(T0))
+    assert r.json()["nodes"] == 4
+    g = c.get(f"/v1/admin/graph?endpoint=ep-demo&at={T0 + 1000}").json()
+    assert {n["id"] for n in g["nodes"]} == {"p:1", "p:100", "p:200", "r:ip:abcd1234"}
+    unix = [e for e in g["edges"] if e["source"] == "p:100" and e["target"] == "p:200"][0]
+    assert unix["mainstat"] == "unix x2" and unix["color"] == "#A352CC"
+    net = [e for e in g["edges"] if e["target"] == "r:ip:abcd1234"][0]
+    assert net["mainstat"] == "network :443"
+    assert c.get(f"/v1/admin/graph?endpoint=ep-demo&at={T0 + 1000}&table=nodes").json()[0]["id"] == "p:1"
+
+
+def test_time_travel_and_retention(tmp_path):
+    c = client(tmp_path)
+    c.post("/v1/graph", headers=CERT, json=snapshot(T0))
+    c.post("/v1/graph", headers=CERT, json=snapshot(T0 + 60_000, [
+        {"source": "p:100", "target": "p:1", "kind": "pipe", "label": "", "count": 1}]))
+    older = c.get(f"/v1/admin/graph?endpoint=ep-demo&at={T0 + 30_000}").json()
+    newer = c.get(f"/v1/admin/graph?endpoint=ep-demo&at={T0 + 90_000}").json()
+    assert older["ts"] == T0 and newer["ts"] == T0 + 60_000
+    assert not any(e["mainstat"] == "pipe" for e in older["edges"])
+    assert any(e["mainstat"] == "pipe" for e in newer["edges"])
+    assert c.get(f"/v1/admin/graph?endpoint=ep-demo&at={T0 - 1}").json()["nodes"] == []  # before any snapshot
+    c.post("/v1/graph", headers=CERT, json=snapshot(T0 + 25 * 3600 * 1000))  # a day later prunes the old ones
+    assert c.get(f"/v1/admin/graph?endpoint=ep-demo&at={T0 + 90_000}").json()["nodes"] == []
+
+
+def test_incident_overlay_and_filters(tmp_path):
+    c = client(tmp_path)
+    c.post("/v1/graph", headers=CERT, json=snapshot(T0))
+    c.post("/v1/events", headers=CERT, json=[{
+        "specversion": "1.0", "id": "c1", "source": "ieso://endpoint/ep-demo", "type": "com.ieso.ProcessCrashDetected",
+        "time": iso(T0 - 60_000), "data": {"scope": "system", "process": "dbserver", "pid": 200}}])
+    g = c.get(f"/v1/admin/graph?endpoint=ep-demo&at={T0 + 1000}").json()
+    db = [n for n in g["nodes"] if n["id"] == "p:200"][0]
+    assert db["color"] == "#E02F44" and db["secondarystat"].startswith("INCIDENT")
+    ipc = c.get(f"/v1/admin/graph?endpoint=ep-demo&at={T0 + 1000}&hide_parent=1").json()
+    assert all("parent" not in e["mainstat"] for e in ipc["edges"])
+    assert {n["id"] for n in ipc["nodes"]} == {"p:100", "p:200", "r:ip:abcd1234"}
+    focus = c.get(f"/v1/admin/graph?endpoint=ep-demo&at={T0 + 1000}&process=dbserver").json()
+    assert {n["id"] for n in focus["nodes"]} == {"p:1", "p:100", "p:200"}  # dbserver and its neighbours
+    only_net = c.get(f"/v1/admin/graph?endpoint=ep-demo&at={T0 + 1000}&kinds=network").json()
+    assert [e["mainstat"] for e in only_net["edges"]] == ["network :443"]
+
+
+def test_graph_identity_is_the_certificate(tmp_path):
+    c = client(tmp_path)
+    bad = snapshot(T0)
+    bad["source"] = "ieso://endpoint/ep-other"
+    assert c.post("/v1/graph", headers=CERT, json=bad).status_code == 403
+    assert c.post("/v1/graph", json=snapshot(T0)).status_code == 401
+
+
+def test_graph_endpoints_list(tmp_path):
+    c = client(tmp_path)
+    assert c.get("/v1/admin/graph/endpoints").json() == []
+    c.post("/v1/graph", headers=CERT, json=snapshot(T0))
+    assert c.get("/v1/admin/graph/endpoints").json() == [{"endpoint": "ep-demo"}]
+
+
+def test_node_labels():
+    """Name inside the circle (shortened), link count and pid under it, full name in the details."""
+    g = {"ts": 1, "nodes": [{"id": "p:1", "kind": "process", "name": "com.apple.WebKit.Networking", "pid": 1, "uid": 501},
+                            {"id": "p:2", "kind": "process", "name": "nc", "pid": 2, "uid": 0},
+                            {"id": "f:/Users/<user>/a.txt", "kind": "file", "name": "/Users/<user>/a.txt"}],
+         "edges": [{"source": "p:1", "target": "p:2", "kind": "unix", "label": "", "count": 1},
+                   {"source": "p:1", "target": "f:/Users/<user>/a.txt", "kind": "file", "label": "", "count": 1}]}
+    flat = flatten_graph(g, [])
+    n = {x["id"]: x for x in flat["nodes"]}
+    assert n["p:1"]["mainstat"] == "com.apple.Web…" and n["p:1"]["detail__name"] == "com.apple.WebKit.Networking"
+    assert n["p:1"]["title"] == "2 links" and n["p:1"]["subtitle"] == "pid 1" and n["p:1"]["secondarystat"] == "user"
+    assert n["p:2"]["title"] == "1 link" and n["p:2"]["secondarystat"] == "root"
+    assert n["f:/Users/<user>/a.txt"]["mainstat"] == "a.txt"
+
+
+def test_user_nodes():
+    """Users: one node per account, owner edges only to processes already shown, refs resolved, distinct style."""
+    g = {"ts": 1, "nodes": [{"id": "p:1", "kind": "process", "name": "Notes", "pid": 1, "uid": 501},
+                            {"id": "p:2", "kind": "process", "name": "nc", "pid": 2, "uid": 0},
+                            {"id": "p:3", "kind": "process", "name": "idle", "pid": 3, "uid": 501},
+                            {"id": "u:501", "kind": "user", "name": "user-" + "ab" * 12, "pid": 0, "uid": 501},
+                            {"id": "u:0", "kind": "user", "name": "root", "pid": 0, "uid": 0}],
+         "edges": [{"source": "p:1", "target": "p:2", "kind": "unix", "label": "", "count": 1}]}
+    flat = flatten_graph(g, [], {"unix", "owner"}, "", True, lambda n: "Jane Smith (jsmith)" if n.startswith("user-") else n)
+    n = {x["id"]: x for x in flat["nodes"]}
+    assert set(n) == {"p:1", "p:2", "u:501", "u:0"}  # p:3 has no IPC: its owner edge does not pull it in
+    assert n["u:501"]["title"] == "Jane Smith (jsmith)" and n["u:501"]["icon"] == "user"
+    assert n["u:501"]["subtitle"] == "owns 1 process" and n["u:501"]["nodeRadius"] > n["p:1"]["nodeRadius"]
+    assert n["u:501"]["color"] != n["p:1"]["color"] and n["p:1"]["icon"] == ""
+    owners = [(e["source"], e["target"]) for e in flat["edges"] if e["detail__kind"] == "owner"]
+    assert sorted(owners) == [("u:0", "p:2"), ("u:501", "p:1")]
+    no_owner = flatten_graph(g, [], {"unix"}, "", True)
+    assert not any(x["detail__kind"] == "user" for x in no_owner["nodes"])
+
+
+def test_resolve_graph_user(tmp_path):
+    index = Index(str(tmp_path / "i.db"))
+    key = b"k" * 32
+    index.import_directory("tenant-demo", key, [{"macos_user": "jsmith", "full_name": "Jane Smith"}])
+    from app.main import identity_ref
+    ref = identity_ref(key, "tenant-demo", "user", "jsmith")
+    assert index.resolve_graph_user("tenant-demo", "user-" + ref[:24]) == "Jane Smith (jsmith)"
+    assert index.resolve_graph_user("other-tenant", "user-" + ref[:24]).startswith("unknown user")  # other tenant
+    assert index.resolve_graph_user("tenant-demo", "user-" + "0" * 24).startswith("unknown user")
+    assert index.resolve_graph_user("tenant-demo", "_windowserver") == "_windowserver"
+
+
+def test_empty_results_are_placeholders(tmp_path):
+    """Grafana's Node Graph fails on an empty frame: no snapshot, or no match, gives one gray node and a self-edge."""
+    c = TestClient(create_app(Index(str(tmp_path / "i.db")), MemoryStore()))
+    for q in ("endpoint=nope&table=nodes", "endpoint=nope&table=edges"):
+        rows = c.get("/v1/admin/graph?" + q).json()
+        assert len(rows) == 1 and rows[0]["id"] in ("none", "e-none")
+    nodes = c.get("/v1/admin/graph?endpoint=nope&table=nodes").json()
+    assert nodes[0]["title"] == "no snapshot at or before this time"
+
+
+def test_people_and_user_process_switches():
+    g = {"ts": 1, "nodes": [{"id": "p:1", "kind": "process", "name": "Notes", "pid": 1, "uid": 501},
+                            {"id": "p:2", "kind": "process", "name": "launchd", "pid": 2, "uid": 0},
+                            {"id": "p:3", "kind": "process", "name": "Safari", "pid": 3, "uid": 501},
+                            {"id": "p:4", "kind": "process", "name": "nobodyd", "pid": 4, "uid": 4294967294},
+                            {"id": "r/1.2.3.4", "kind": "remote", "name": "1.2.3.4"},
+                            {"id": "u:501", "kind": "user", "name": "alice", "uid": 501},
+                            {"id": "u:0", "kind": "user", "name": "root", "uid": 0}],
+         "edges": [{"source": "p:1", "target": "p:2", "kind": "unix", "label": "", "count": 1},
+                   {"source": "p:1", "target": "p:3", "kind": "pipe", "label": "", "count": 1},
+                   {"source": "p:4", "target": "r/1.2.3.4", "kind": "network", "label": ":443", "count": 1}]}
+    kinds = {"owner", "unix", "pipe", "network"}
+    ids = lambda f: {x["id"] for x in f["nodes"]}
+    everything = flatten_graph(g, [], kinds, "", True)
+    assert {"u:0", "u:501", "p:2", "p:4", "r/1.2.3.4"} <= ids(everything)
+    people = flatten_graph(g, [], kinds, "", True, people_only=True)
+    assert "u:0" not in ids(people) and "u:501" in ids(people) and "p:2" in ids(people)  # root's processes stay
+    mine = flatten_graph(g, [], kinds, "", True, people_only=True, user_processes=True)
+    assert ids(mine) == {"p:1", "p:3", "u:501"}  # system processes, and the remote only they reached, are gone
+
+
+def test_remote_host_labels():
+    from app.main import short_label
+    assert short_label("lb-140-82-112-21-iad.github.com", "remote") == "github.com"
+    assert short_label("ip:1a2b3c4d", "remote") == "ip:1a2b3c4d"
+    assert short_label("com.apple.WebKit.Networking", "process") == "com.apple.Web…"

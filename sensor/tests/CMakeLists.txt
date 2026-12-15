@@ -18,6 +18,7 @@ add_executable(ieso_tests
   json_test.cpp
   otlp_json_test.cpp
   pools_test.cpp
+  process_graph_test.cpp
   ring_test.cpp
   runtime_test.cpp
   sha256_test.cpp
@@ -46,6 +47,8 @@ if(APPLE)
     file_watcher_test.cpp
     log_collector_test.cpp
     probe_verifier_test.cpp
+    process_graph_actor_test.cpp
+    reverse_dns_test.cpp
     process_watcher_test.cpp
     system_monitor_test.cpp
     tls_transport_test.cpp)

@@ -45,6 +45,7 @@
 #include "spooler/spooler.hpp"
 #if IESO_HAVE_MACOS
 #include "file_watcher/file_watcher.hpp"
+#include "process_graph/process_graph.hpp"
 #include "system_monitor/system_monitor.hpp"
 #include "log_collector/log_collector.hpp"
 #include "ieso/macos/ecdsa_probe_verifier.hpp"
@@ -227,6 +228,8 @@ struct Args {
   std::string identity_key;         ///< FR-18 tenant identity key file; empty = no user/group refs (fails closed).
   std::string file_watch_policy;    ///< FR-19 watched-file policy (`{"paths": [...]}`); empty = no file watching.
   bool system_wide = false;         ///< All-process mode: crashes, power and memory growth for every process.
+  bool process_graph = false;       ///< FR-23: asset-graph snapshots of every process and its interactions.
+  bool resolve_hosts = false;       ///< Tenant opt-in: the graph's remote hosts by reverse-DNS name (default: hashed IP).
   bool plain_process_names = false; ///< Tenant opt-in: other processes' names in plain text (default: keyed hashes).
   double power_threshold = 10.0;    ///< Power incident: CPU % of one core, sustained (AC).
   double power_threshold_battery = 10.0;  ///< Same on battery.
@@ -275,6 +278,10 @@ ieso::SRESULT parse_args(int argc, char** argv, Args& out) {
       out.file_watch_policy = argv[++i];
     } else if (a == "--system-wide") {
       out.system_wide = true;
+    } else if (a == "--process-graph") {
+      out.process_graph = true;
+    } else if (a == "--resolve-hosts") {
+      out.resolve_hosts = true;
     } else if (a == "--process-names" && has_value) {
       const std::string v = argv[++i];
       if (v != "plain" && v != "hashed") return SRESULT::InvalidArgument;
@@ -509,6 +516,11 @@ ieso::SRESULT run_agent(const Args& args) {
   HS_RETURN_IF_FAILED(runtime.add(std::make_shared<macos::LogCollectorActor>(bus, factory, args.target)));
   HS_RETURN_IF_FAILED(runtime.add(std::make_shared<macos::UiObserverActor>(bus, factory)));
   HS_RETURN_IF_FAILED(runtime.add(std::make_shared<macos::FileWatcherActor>(bus, factory, clock, fopts)));
+  if (args.process_graph) {
+    macos::ProcessGraphOptions graph_opts;
+    graph_opts.resolve_hosts = args.resolve_hosts;
+    HS_RETURN_IF_FAILED(runtime.add(std::make_shared<macos::ProcessGraphActor>(bus, factory, clock, graph_opts)));
+  }
   if (args.system_wide) {
     HS_RETURN_IF_FAILED(runtime.add(std::make_shared<macos::SystemMonitorActor>(bus, factory, clock, sopts_sys)));
     HS_TRACE_INFO(kComponent, "process names of other processes: {}",
@@ -548,7 +560,8 @@ int main(int argc, char** argv) {
         "                      --app-backend-direct host:port] [--identity-key backend/certs/out/identity-hmac.key]\n"
         "                     [--file-watch-policy ~/Library/Application\\ Support/ieso/file-watch.json]\n"
         "                     [--system-wide [--process-names plain|hashed] [--power-threshold 10]\n"
-        "                      [--power-threshold-battery 10] [--power-allowlist Xcode,zoom.us]]\n",
+        "                      [--power-threshold-battery 10] [--power-allowlist Xcode,zoom.us]]\n"
+        "                     [--process-graph [--resolve-hosts]]\n",
         stderr);
     return 2;
   }

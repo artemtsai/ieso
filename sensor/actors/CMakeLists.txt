@@ -17,6 +17,7 @@ if(APPLE)
   add_library(ieso_actors_macos STATIC
     file_watcher/file_watcher.cpp
     log_collector/log_collector.cpp
+    process_graph/process_graph.cpp
     process_watcher/process_watcher.cpp
     system_monitor/system_monitor.cpp
     resource_sampler/resource_sampler.cpp

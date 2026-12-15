@@ -22,7 +22,7 @@ so it survives the app's crash.
   - `platform/macos/` OS helpers only: libproc, subprocess, CoreFoundation RAII, diagnostics platform (sample, log config).
   - `actors/`     every actor, one flat folder each (`<name>/<name>.hpp` + `<name>.cpp`, include as "<name>/<name>.hpp"):
                   anomaly, behavior_detector, cloud_client, diagnostics, outbox, pii_filter, spooler (portable); file_watcher,
-                  process_watcher, system_monitor, resource_sampler, log_collector, ui_observer (macOS: libproc, kqueue, FSEvents/.ips,
+                  process_graph, process_watcher, system_monitor, resource_sampler, log_collector, ui_observer (macOS: libproc, kqueue, FSEvents/.ips,
                   `log stream`, `fs_usage`, AX probe + AXObserver).
   - `host/`       ieso-sensor host process: builds the runtime, wires all actors, signal handling, `--selftest`.
   - `tests/`      every sensor test, flat (+ `test_util.hpp`, `fixtures/`): `ieso_tests` (portable core + actors),
@@ -71,6 +71,11 @@ so it survives the app's crash.
 - All-process mode (FR-21, FR-22): other processes' events carry `scope: "system"`; target-only reactions (bundles,
   log escalation, investigation) ignore them. Their names leave the Mac only with `--process-names plain` (tenant
   opt-in), otherwise as keyed hashes.
+- Asset graph (FR-23): `--process-graph` snapshots every process's interactions each minute to the control plane's
+  graph API (never spooled); Grafana reads it via the Infinity plugin (pinned 3.7.1 for Grafana 11.4). Node ids for
+  remote hosts are `r/<addr>` so the redactor hashes the IP inside them. User nodes (`u:<uid>`): people leave only as `user-<24 hex of
+  user_ref>` (FR-18), resolved by the control plane; system accounts (uid < 500) stay readable.
+  Remote host names (reverse DNS, async + cached) only with the tenant opt-in `--resolve-hosts`.
 
 ## Skills (`.claude/skills/`)
 - `/build-test` after any change and before reporting done; `/add-actor` for a new sensor actor; `/add-event` for a

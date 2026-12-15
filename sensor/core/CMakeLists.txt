@@ -19,6 +19,7 @@ add_library(ieso_core STATIC
   src/mailbox.cpp
   src/otlp_json.cpp
   src/pools.cpp
+  src/process_graph.cpp
   src/redactor.cpp
   src/runtime.cpp
   src/sha256.cpp

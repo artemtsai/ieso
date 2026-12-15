@@ -383,3 +383,79 @@ TEST(PiiFilterProcessNames, HashedUnlessOptIn) {
   ASSERT_EQ(hashed.sanitize(*crash, env), SRESULT::Ok);
   EXPECT_NE(env->data_json.find("DemoApp+0x1a2"), std::string::npos);
 }
+
+/// FR-23: process names inside a graph snapshot are keyed hashes unless opted in; home paths and IPs are redacted.
+TEST(PiiFilterProcessNames, GraphSnapshot) {
+  Rig rig;
+  std::shared_ptr<ProcessGraphSnapshot> snap;
+  ASSERT_EQ(rig.factory.make<ProcessGraphSnapshot>(snap), SRESULT::Ok);
+  snap->graph = R"({"ts":1,"nodes":[{"id":"p:7","kind":"process","name":"HealthDiary","pid":7,"uid":501},)"
+                R"({"id":"r/93.184.216.34","kind":"remote","name":"93.184.216.34"},)"
+                R"({"id":"f:/Users/alice/Documents/q3.xlsx","kind":"file","name":"/Users/alice/Documents/q3.xlsx"}],)"
+                R"("edges":[{"source":"p:7","target":"r/93.184.216.34","kind":"network","label":":443","count":1}],"truncated":0})";
+  PiiFilter hashed(rig.bus, rig.factory, Redactor("salt"), stamping(nullptr));
+  std::shared_ptr<CloudEventSanitized> env;
+  ASSERT_EQ(hashed.sanitize(*snap, env), SRESULT::Ok);
+  EXPECT_EQ(env->data_json.find("HealthDiary"), std::string::npos) << env->data_json;
+  EXPECT_NE(env->data_json.find("proc-"), std::string::npos);
+  EXPECT_EQ(env->data_json.find("93.184.216.34"), std::string::npos);  // IPs hashed
+  EXPECT_EQ(env->data_json.find("alice"), std::string::npos);          // home path redacted
+  EXPECT_NE(env->data_json.find(":443"), std::string::npos);           // ports kept
+
+  IdentityStamping plain = stamping(nullptr);
+  plain.plain_process_names = true;
+  PiiFilter optin(rig.bus, rig.factory, Redactor("salt"), plain);
+  ASSERT_EQ(optin.sanitize(*snap, env), SRESULT::Ok);
+  EXPECT_NE(env->data_json.find("HealthDiary"), std::string::npos);
+}
+
+/// FR-18 in the graph: people's account names leave as "user-<24 hex of user_ref>", even with plain process names;
+/// system accounts stay readable; without a key a person is "unidentified user".
+TEST(PiiFilterProcessNames, GraphUsers) {
+  Rig rig;
+  std::shared_ptr<ProcessGraphSnapshot> snap;
+  ASSERT_EQ(rig.factory.make<ProcessGraphSnapshot>(snap), SRESULT::Ok);
+  snap->graph = R"({"ts":1,"nodes":[{"id":"p:7","kind":"process","name":"Notes","pid":7,"uid":501},)"
+                R"({"id":"u:501","kind":"user","name":"alice","pid":0,"uid":501},)"
+                R"({"id":"u:0","kind":"user","name":"root","pid":0,"uid":0},)"
+                R"({"id":"u:88","kind":"user","name":"_windowserver","pid":0,"uid":88}],"edges":[],"truncated":0})";
+  IdentityStamping plain = stamping(nullptr);
+  plain.plain_process_names = true;
+  PiiFilter f(rig.bus, rig.factory, Redactor("salt"), plain);
+  std::shared_ptr<CloudEventSanitized> env;
+  ASSERT_EQ(f.sanitize(*snap, env), SRESULT::Ok);
+  std::string ref;
+  ASSERT_EQ(user_ref(plain.key, "alice", ref), SRESULT::Ok);
+  EXPECT_EQ(env->data_json.find("alice"), std::string::npos) << env->data_json;
+  EXPECT_NE(env->data_json.find("user-" + ref.substr(0, 24)), std::string::npos) << env->data_json;
+  EXPECT_NE(env->data_json.find("_windowserver"), std::string::npos);
+  EXPECT_NE(env->data_json.find("Notes"), std::string::npos);  // the process-name opt-in still applies
+
+  IdentityStamping nokey;
+  nokey.plain_process_names = true;
+  PiiFilter g(rig.bus, rig.factory, Redactor("salt"), nokey);
+  ASSERT_EQ(g.sanitize(*snap, env), SRESULT::Ok);
+  EXPECT_EQ(env->data_json.find("alice"), std::string::npos);
+  EXPECT_EQ(env->data_json.find("user-"), std::string::npos);
+  EXPECT_NE(env->data_json.find("unidentified user"), std::string::npos);
+}
+
+/// The real path: a graph serialized by the builder keeps user uids, so system accounts stay readable and
+/// only people are pseudonymized (a hand-written JSON hid that the writer once dropped them).
+TEST(PiiFilterProcessNames, GraphUsersFromBuilder) {
+  Rig rig;
+  ProcessGraph g;
+  g.nodes = {GraphNode{"u:0", "user", "root", 0, 0}, GraphNode{"u:501", "user", "alice", 0, 501},
+             GraphNode{"u:4294967294", "user", "nobody", 0, 4294967294LL}};
+  std::shared_ptr<ProcessGraphSnapshot> snap;
+  ASSERT_EQ(rig.factory.make<ProcessGraphSnapshot>(snap), SRESULT::Ok);
+  ASSERT_EQ(process_graph_json(g, 1, snap->graph), SRESULT::Ok);
+  IdentityStamping plain = stamping(nullptr);
+  plain.plain_process_names = true;
+  PiiFilter f(rig.bus, rig.factory, Redactor("salt"), plain);
+  std::shared_ptr<CloudEventSanitized> env;
+  ASSERT_EQ(f.sanitize(*snap, env), SRESULT::Ok);
+  EXPECT_NE(env->data_json.find(R"(\"name\":\"root\")"), std::string::npos) << env->data_json;
+  EXPECT_NE(env->data_json.find(R"(\"name\":\"nobody\")"), std::string::npos) << env->data_json;
+  EXPECT_EQ(env->data_json.find("alice"), std::string::npos) << env->data_json;
+}

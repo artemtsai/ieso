@@ -4,6 +4,8 @@
  */
 #include "cloud_client/cloud_client.hpp"
 
+#include <algorithm>
+
 #include <curl/curl.h>
 
 #include <fstream>
@@ -319,6 +321,30 @@ SRESULT CloudClientActor::flush() {
   if (batch_.empty()) return upload_bundles();
   Envelopes batch;
   batch.swap(batch_);
+  // FR-23: asset-graph snapshots go to the control plane's graph API, never OTLP and never the spool (a fresh one
+  // follows within a minute; the spool is for incidents).
+  Envelopes graphs;
+  batch.erase(std::remove_if(batch.begin(), batch.end(),
+                             [&](const std::shared_ptr<const CloudEventSanitized>& e) {
+                               if (e->type != "com.ieso.ProcessGraphSnapshot") return false;
+                               graphs.push_back(e);
+                               return true;
+                             }),
+              batch.end());
+  for (const auto& g : graphs) {
+    std::shared_ptr<TelemetryDelivered> done;
+    HS_RETURN_IF_FAILED(factory_.make<TelemetryDelivered>(done));
+    done->ids.push_back(g->hdr.id);
+    if (online_) {
+      std::string body;
+      long status = 0;
+      HS_RETURN_IF_FAILED(g->to_json(body));
+      HS_RETURN_IF_FAILED(post_json(opts_.control_base + "/v1/graph", body, status));
+      if (status < 200 || status >= 300) HS_TRACE_DEBUG(kComponent, "graph snapshot not stored (HTTP {})", status);
+    }
+    HS_RETURN_IF_FAILED(bus_.post(std::move(done)));  // delivered or dropped: either way never spooled
+  }
+  if (batch.empty()) return upload_bundles();
   if (!online_) return spool(batch);
 
   Envelopes metrics, logs, incidents;

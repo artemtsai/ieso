@@ -107,6 +107,8 @@ Two constraints shape everything:
   change) becomes a detection naming the process and its owner.
 - **Device behavior.** The demo app controls a "robot"; its turns, seen in the app's own log, show up as
   behavior detections.
+- **Asset graph.** Every process and how it interacts (parent, Unix sockets, pipes, loopback and network
+  connections, shared files) as a Grafana node graph, one snapshot a minute, with incidents highlighted.
 - **Every process, not just one app.** Crashes and crash loops of any process, and **power incidents** for any
   process above 10 % CPU sustained, with energy and wakeups. Process names leave the Mac only with a tenant opt-in.
 - **TLS 1.3 + mutual TLS only**, on every hop from endpoint to backend. TLS 1.2 is refused on both sides, and events

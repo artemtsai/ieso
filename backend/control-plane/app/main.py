@@ -11,6 +11,7 @@ view or anything the investigator (and so the LLM) reads.
 from __future__ import annotations
 
 import base64
+import gzip
 import hashlib
 import hmac
 import io
@@ -23,7 +24,7 @@ import time
 import urllib.request
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Optional, Protocol
+from typing import Any, Callable, Optional, Protocol
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 
@@ -147,6 +148,128 @@ def _summary(kind: str, data: dict) -> str:
         times = f", x{data['coalesced']}" if int(data.get("coalesced") or 1) > 1 else ""
         return f"{data.get('operation', 'access')} by {who}{pid}{times}: {data.get('path', '')}"
     return " | ".join(x for x in (data.get("window_title"), data.get("dialog_text")) if x) or "error dialog"
+
+
+# Asset graph (FR-23)
+GRAPH_RETENTION_MS = 24 * 3600 * 1000
+GRAPH_MAX_BYTES = 2 * 1024 * 1024
+GRAPH_INCIDENT_WINDOW_MS = 15 * 60 * 1000
+EDGE_COLORS = {"parent": "#8E8E8E", "unix": "#A352CC", "pipe": "#5794F2", "loopback": "#2EC4B6",
+               "network": "#FF9830", "file": "#73BF69", "owner": "#FADE2A"}
+NODE_COLORS = {"process": "#5794F2", "remote": "#FF9830", "file": "#73BF69", "user": "#FADE2A",
+               "incident": "#E02F44"}
+NODE_RADIUS = {"user": 55}  # user nodes are drawn bigger, with a person icon instead of stats
+DEFAULT_NODE_RADIUS = 40
+
+
+GRAPH_LABEL_MAX = 14  # characters that fit inside a Node Graph circle
+
+
+def short_label(name: str, kind: str = "process") -> str:
+    """A node name short enough for the circle (full name stays in detail__name)."""
+    if name.startswith("/"):  # file node: its basename
+        name = name.rsplit("/", 1)[-1] or name
+    elif kind == "remote" and "." in name and not name.startswith("ip:"):  # host name: its domain
+        name = ".".join(name.rsplit(".", 2)[-2:])
+    return name if len(name) <= GRAPH_LABEL_MAX else name[:GRAPH_LABEL_MAX - 1] + "…"
+
+
+def is_person_uid(uid: Any) -> bool:
+    """A person's account (macOS: 501 and up), not root, a system daemon account or nobody (uid -2 = 4294967294).
+    Same rule as the sensor's PII filter."""
+    return isinstance(uid, int) and 500 <= uid <= 0x7FFFFFFF
+
+
+def node_role(n: dict, kind: str, hot: bool) -> str:
+    """Second line under a Node Graph node: what it is, in words."""
+    if hot:
+        return "INCIDENT (15 min)"
+    if kind == "remote":
+        return "remote host"
+    if kind == "file":
+        return "shared file"
+    uid = n.get("uid")
+    if kind == "user":
+        return "person" if is_person_uid(uid) else "account"
+    return "root" if uid == 0 else ("user" if is_person_uid(uid) else "system")
+
+
+def flatten_graph(graph: dict, incidents: list[dict], kinds: Optional[set] = None, focus: str = "",
+                  hide_parent: bool = False, resolve_user: Optional[Callable[[str], str]] = None,
+                  people_only: bool = False, user_processes: bool = False) -> dict:
+    """Snapshot -> the two tables Grafana's Node Graph wants (nodes, edges), with the incident overlay and filters.
+
+    User nodes (one per account) get an "owner" edge to each process shown that they own, so they never pull
+    processes into the view by themselves. people_only: user nodes for people only, not system accounts.
+    user_processes: only processes people own; remote hosts and files left without an edge go with them."""
+    nodes = {n["id"]: n for n in graph.get("nodes", [])}
+    system_procs = {i for i, n in nodes.items() if n.get("kind") == "process" and not is_person_uid(n.get("uid"))} \
+        if user_processes else set()
+    edges = [e for e in graph.get("edges", []) if (not kinds or e["kind"] in kinds)
+             and not (hide_parent and e["kind"] == "parent")
+             and e["source"] not in system_procs and e["target"] not in system_procs]
+    if focus:  # a process (by name or pid) and its direct neighbours
+        seeds = {i for i, n in nodes.items() if n.get("name") == focus or str(n.get("pid")) == focus or i == focus}
+        edges = [e for e in edges if e["source"] in seeds or e["target"] in seeds]
+    used = {e["source"] for e in edges} | {e["target"] for e in edges}
+    if not hide_parent and not kinds and not focus:
+        used |= {i for i, n in nodes.items() if n.get("kind") == "process" and i not in system_procs}
+    if not kinds or "owner" in kinds:
+        for i in sorted(used):
+            n = nodes.get(i)
+            if n is None or n.get("kind") != "process" or int(n.get("uid", -1)) < 0:
+                continue
+            owner = f"u:{n['uid']}"
+            if owner in nodes and not (people_only and not is_person_uid(n.get("uid"))):
+                edges.append({"source": owner, "target": i, "kind": "owner", "label": "", "count": 1})
+        used |= {e["source"] for e in edges if e["kind"] == "owner"}
+    hot_pids = {int(i["data"].get("pid") or 0) for i in incidents}
+    hot_names = {i["data"].get("process") for i in incidents if i["data"].get("process")}
+    degree: dict[str, int] = {}
+    for e in edges:
+        degree[e["source"]] = degree.get(e["source"], 0) + 1
+        degree[e["target"]] = degree.get(e["target"], 0) + 1
+    out_nodes = []
+    for i in sorted(used):
+        n = nodes.get(i)
+        if n is None:
+            continue
+        hot = n.get("kind") == "process" and (int(n.get("pid") or 0) in hot_pids or n.get("name") in hot_names)
+        kind = n.get("kind", "process")
+        name = str(n.get("name", i))
+        if kind == "user" and resolve_user is not None:
+            name = resolve_user(name)
+        links = degree.get(i, 0)
+        user = kind == "user"
+        out_nodes.append({
+            # Node Graph draws mainstat/secondarystat inside the circle and title/subtitle under it.
+            "id": i, "mainstat": short_label(name, kind), "secondarystat": node_role(n, kind, hot),
+            # A user node shows its name under the icon, and how many of the shown processes it owns.
+            "title": name if user else f"{links} link" + ("" if links == 1 else "s"),
+            "subtitle": (f"owns {links} process" + ("" if links == 1 else "es")) if user
+            else (f"pid {n['pid']}" if kind == "process" else kind),
+            "icon": "user" if user else "", "nodeRadius": NODE_RADIUS.get(kind, DEFAULT_NODE_RADIUS),
+            "detail__name": name, "detail__links": links,
+            "color": NODE_COLORS["incident"] if hot else NODE_COLORS.get(kind, "#5794F2"),
+            "detail__kind": kind, "detail__uid": str(n.get("uid", "")) if kind in ("process", "user") else "",
+            "detail__incident": "yes" if hot else "no"})  # one type per column: Grafana's parsers require it
+    out_edges = [{"id": f"e{k}", "source": e["source"], "target": e["target"],
+                  "mainstat": e["kind"] + (" " + e["label"] if e.get("label") else "")
+                  + (f" x{e['count']}" if int(e.get("count") or 1) > 1 else ""),
+                  "color": EDGE_COLORS.get(e["kind"], "#8E8E8E"), "detail__kind": e["kind"]}
+                 for k, e in enumerate(edges)]
+    return {"ts": graph.get("ts", 0), "truncated": graph.get("truncated", 0), "nodes": out_nodes, "edges": out_edges}
+
+
+def placeholder_graph(why: str) -> dict:
+    """One gray node saying why the graph is empty. Grafana's Node Graph panel fails on an empty result ("id field
+    is required"), because Infinity drops every column of an empty array."""
+    node = {"id": "none", "mainstat": "no data", "secondarystat": "", "title": why, "subtitle": "",
+            "detail__name": why, "detail__links": 0, "icon": "", "nodeRadius": DEFAULT_NODE_RADIUS,
+            "color": "#8E8E8E", "detail__kind": "none", "detail__uid": "", "detail__incident": "no"}
+    edge = {"id": "e-none", "source": "none", "target": "none", "mainstat": "", "color": "#8E8E8E",
+            "detail__kind": "none"}
+    return {"ts": 0, "truncated": 0, "nodes": [node], "edges": [edge]}
 
 
 # Probe allowlist (FR-14, NFR-10): IDs only, never commands. Mirrored in the sensor's compiled-in allowlist.
@@ -350,6 +473,8 @@ class Index:
               groups TEXT, updated_at TEXT, PRIMARY KEY (tenant, user_ref));
             CREATE TABLE IF NOT EXISTS group_names (
               tenant TEXT, group_ref TEXT, name TEXT, PRIMARY KEY (tenant, group_ref));
+            CREATE TABLE IF NOT EXISTS graphs (
+              endpoint TEXT, ts INTEGER, data BLOB, PRIMARY KEY (endpoint, ts));
             """
         )
 
@@ -538,6 +663,43 @@ class Index:
                 "corp_user": row["corp_user"] or "", "department": row["department"] or "",
                 "groups": short_groups(groups), "groups_all": ", ".join(groups)}
 
+    def resolve_graph_user(self, tenant: str, name: str) -> str:
+        """Graph user node name -> a person (FR-18): "user-<24 hex>" is a user_ref prefix, resolved from the
+        tenant's directory; system accounts and unresolved refs are returned as they are."""
+        if not name.startswith("user-") or len(name) != 29 or not tenant:
+            return name
+        with self._lock:
+            row = self._db.execute("SELECT macos_user, full_name FROM directory WHERE tenant = ? AND user_ref LIKE ?",
+                                   (tenant, name[5:] + "%")).fetchone()
+        if row is None:
+            return f"unknown user ({name[5:13]})"
+        return f"{row['full_name']} ({row['macos_user']})" if row["full_name"] else row["macos_user"]
+
+    # ---- asset graph (FR-23): one snapshot per endpoint per minute, kept GRAPH_RETENTION_MS ----
+    def add_graph(self, endpoint: str, ts: int, graph_json: str) -> None:
+        with self._lock:
+            self._db.execute("INSERT OR REPLACE INTO graphs VALUES(?,?,?)",
+                             (endpoint, ts, gzip.compress(graph_json.encode())))
+            self._db.execute("DELETE FROM graphs WHERE ts < ?", (ts - GRAPH_RETENTION_MS,))
+            self._db.commit()
+
+    def graph_at(self, endpoint: str, at_ms: int) -> Optional[dict]:
+        with self._lock:
+            row = self._db.execute("SELECT data FROM graphs WHERE endpoint = ? AND ts <= ? ORDER BY ts DESC LIMIT 1",
+                                   (endpoint, at_ms)).fetchone()
+        return json.loads(gzip.decompress(row[0])) if row else None
+
+    def graph_endpoints(self) -> list[str]:
+        with self._lock:
+            return [r[0] for r in self._db.execute("SELECT DISTINCT endpoint FROM graphs ORDER BY endpoint")]
+
+    def incidents_between(self, endpoint: str, start_iso: str, end_iso: str) -> list[dict]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT kind, data FROM events WHERE endpoint = ? AND time >= ? AND time <= ? AND kind != 'bundle'",
+                (endpoint, start_iso, end_iso)).fetchall()
+        return [{"kind": r["kind"], "data": json.loads(r["data"])} for r in rows]
+
     def stats(self) -> dict[str, int]:
         with self._lock:
             counters = {r["name"]: r["value"] for r in self._db.execute("SELECT * FROM counters")}
@@ -609,6 +771,50 @@ def create_app(index: Index, store: BundleStore, signer: Optional[ProbeSigner] =
             else:
                 duplicates += 1
         return {"accepted": accepted, "duplicates": duplicates}
+
+    # ---- asset graph (FR-23) ----
+    @app.post("/v1/graph")
+    async def post_graph(request: Request, who: Identity = Depends(identity)) -> dict:
+        raw = await request.body()
+        if len(raw) > GRAPH_MAX_BYTES:
+            raise HTTPException(status_code=413, detail="graph snapshot too large")
+        ev = json.loads(raw)
+        claimed = str(ev.get("source", "")).rsplit("/", 1)[-1]
+        if claimed and claimed != who.endpoint:
+            raise HTTPException(status_code=403, detail=f"source endpoint {claimed} != certificate {who.endpoint}")
+        graph_json = (ev.get("data") or {}).get("graph", "")
+        graph = json.loads(graph_json) if graph_json else {}
+        ts = int(graph.get("ts") or time.time() * 1000)
+        graph["tenant"] = who.tenant  # from the certificate: user refs resolve in this tenant's directory only
+        index.add_graph(who.endpoint, ts, json.dumps(graph))
+        return {"stored": ts, "nodes": len(graph.get("nodes", [])), "edges": len(graph.get("edges", []))}
+
+    @app.get("/v1/admin/graph/endpoints")
+    def admin_graph_endpoints() -> list[dict]:
+        return [{"endpoint": e} for e in index.graph_endpoints()]  # for the Grafana endpoint variable
+
+    @app.get("/v1/admin/graph")
+    def admin_graph(endpoint: str, at: int = 0, kinds: str = "", process: str = "", hide_parent: int = 0,
+                    table: str = "", people_only: int = 0, user_processes: int = 0) -> Any:
+        at_ms = at or int(time.time() * 1000)
+        graph = index.graph_at(endpoint, at_ms)
+        if graph is None:  # Grafana tables get a placeholder; API clients an honest empty graph
+            return placeholder_graph("no snapshot at or before this time")[table] if table in ("nodes", "edges") \
+                else {"ts": 0, "truncated": 0, "nodes": [], "edges": []}
+        iso = lambda ms: datetime.fromtimestamp(ms / 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+        incidents = index.incidents_between(endpoint, iso(at_ms - GRAPH_INCIDENT_WINDOW_MS), iso(at_ms) + "Z")
+        wanted = {k for k in kinds.split(",") if k and k not in ("$__all", "All")}
+        tenant = graph.get("tenant", "")
+        flat = flatten_graph(graph, incidents, wanted or None, process if process not in ("$__all", "All") else "",
+                             bool(hide_parent), lambda name: index.resolve_graph_user(tenant, name),
+                             bool(people_only), bool(user_processes))
+        if table in ("nodes", "edges") and not flat["nodes"]:
+            flat = placeholder_graph("nothing matches these filters")
+        if table == "edges" and not flat["edges"]:  # an empty edges frame breaks the Node Graph panel too
+            nid = flat["nodes"][0]["id"]
+            flat["edges"] = [{"id": "e-none", "source": nid, "target": nid, "mainstat": "", "color": "#8E8E8E",
+                              "detail__kind": "none"}]
+        return flat[table] if table in ("nodes", "edges") else flat
 
     @app.put("/v1/bundles/{incident_id}")
     async def put_bundle(incident_id: str, request: Request, x_bundle_sha256: str = Header(default=""),

@@ -36,6 +36,18 @@ Internal admin API (backend network only; the ingress answers 403), for FR-18:
 | `PUT /v1/admin/directory` | Import people: `{"tenant": "tenant-demo", "users": [{"macos_user", "full_name", "corp_user", "department", "groups": [...]}]}`. The control plane computes the refs with the tenant key. |
 | `GET /v1/admin/directory/resolve?user_ref=&group_refs=` | Resolve refs to a person (for checks and tests) |
 
+**Asset graph (FR-23).**
+- **Ingest:** the sensor sends a process-interaction snapshot every minute to `POST /v1/graph` (mTLS, through the
+  ingress). The control plane keeps 24 h per endpoint.
+- **Read:** `GET /v1/admin/graph?endpoint=&at=<ms>[&kinds=&process=&hide_parent=1&table=nodes|edges]` returns the
+  Node Graph tables. Kinds: `owner` (user → process), `parent`, `unix`, `pipe`, `loopback`, `network`, `file`.
+  User nodes' `user-<ref>` names are resolved from the graph tenant's FR-18 directory.
+  `people_only=1` keeps user nodes for people only (uid 501 and up); `user_processes=1` keeps only processes people
+  own (and what they reach). Both are switches on the dashboards (both on by default). `GET /v1/admin/graph/endpoints` lists endpoints that have graphs.
+- **Grafana:** the *Ieso - asset graph* dashboard reads both through the **Infinity** data source plugin
+  (`yesoreyeram-infinity-datasource` 3.7.1, installed via `GF_INSTALL_PLUGINS`; data source `Ieso API`, allowed host
+  `http://control-plane:8000`).
+
 **File accesses and behaviors (FR-19, FR-20).** `com.ieso.FileAccessObserved` (kind `file_access`, category `file`, shown in Grafana as *Data Protection*)
 and `com.ieso.BehaviorObserved` (kind `behavior`, category `behavior`, shown as *Behavior*) are detections like the others. They get a
 Detection line with identity, a green or blue Grafana marker, and a Detections row. The investigator skips them

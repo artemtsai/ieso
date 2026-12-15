@@ -14,6 +14,7 @@
  *  | ConfigurationUpdated           | Control  | NeverDrop  | no     |
  *  | TargetLifecycle                | Control  | NeverDrop  | yes    |
  *  | TelemetrySnapshotCaptured      | Routine  | DropOldest | yes    |
+ *  | ProcessGraphSnapshot           | Routine  | DropOldest | yes    |
  *  | ResourceSampled                | Routine  | DropOldest | no     |
  *  | ResponsivenessProbed           | Routine  | DropOldest | no     |
  *  | LogRecordObserved              | Routine  | Sample     | yes    |
@@ -307,6 +308,21 @@ struct ResourceAnomalyDetected final : Event {
 };
 
 /**
+ * @brief One snapshot of the process interaction ("asset") graph (FR-23), from the Process Graph actor.
+ * @note Sent to the control plane's graph API, not as an OTLP log line. Process names inside follow the
+ *       --process-names policy (the PII filter rewrites them), home paths are redacted and remote IPs hashed.
+ */
+struct ProcessGraphSnapshot final : Event {
+  IESO_EVENT_TRAITS(ProcessGraphSnapshot, Routine, DropOldest, true)
+  std::string graph;           ///< Graph JSON (ieso/core/process_graph.hpp): ts, nodes, edges, truncated.
+  std::int64_t nodes = 0;      ///< Node count.
+  std::int64_t edges = 0;      ///< Edge count.
+  std::int64_t truncated = 0;  ///< Dropped by the caps.
+  /// @copydoc Event::fields
+  SRESULT fields(Fields& out) const override;
+};
+
+/**
  * @brief A process consumed sustained CPU / energy above policy (all-process mode, power incidents).
  * @note One event per episode edge: phase "started" when the rule trips, "ended" when the process is back to
  *       normal (with the episode duration), so Grafana shows a duration rather than repeated markers.
@@ -514,7 +530,7 @@ class CloudEventSanitized final : public Event {
 using AllEvents =
     TypeList<DeviceBootstrapped, CertificateAssigned, ConfigRefreshTriggered, ConfigurationUpdated, TargetLifecycle,
              TelemetrySnapshotCaptured, ResourceSampled, ResponsivenessProbed, LogRecordObserved, UserVisibleErrorObserved, ProcessHangDetected,
-             ProcessCrashDetected, ResourceAnomalyDetected, PowerAnomalyDetected, FileAccessObserved, BehaviorObserved, DiagnosticEscalationRequested, IncidentBundleReady,
+             ProcessCrashDetected, ResourceAnomalyDetected, PowerAnomalyDetected, ProcessGraphSnapshot, FileAccessObserved, BehaviorObserved, DiagnosticEscalationRequested, IncidentBundleReady,
              ProbeRequested, ProbeResultReady, SpooledEvent, SpoolStorageUpdated, NetworkStatusChanged,
              TelemetryDelivered>;
 

@@ -114,6 +114,7 @@ FR-1 to FR-10 keep the original intent, with mechanisms made concrete. FR-11 to 
 | FR-20 | Device behavior | Actions the app reports for the device it controls (the demo robot's turns) become detections, judged from the app's own unified-log lines, not from a channel into the app (§9.9). | Diagnosis loop (new) |
 | FR-21 | All-process crashes | Every process's crash (report or crash-signal exit) and per-process crash loops are detections naming the process, without touching the target's evidence (§9.10). | Diagnosis loop (new) |
 | FR-22 | Power consumption | Any process above 10 % CPU (one core) sustained over 60 s is a Power incident with energy and wakeups, battery-aware and allowlisted; it ends with a "back to normal" detection (§9.10). | Diagnosis loop (new) |
+| FR-23 | Asset graph | Every process and its interactions (parent, Unix sockets, pipes, loopback TCP, network, shared files) as a graph per endpoint, a snapshot per minute kept 24 h, shown in Grafana's Node Graph with incidents overlaid (§9.11). | Diagnosis loop (new) |
 
 ## 6. Non-functional requirements
 
@@ -152,6 +153,7 @@ Every event carries `id` (UUIDv7), `endpoint_id`, `ts`, `class` and `egress` fla
 | `ResourceAnomalyDetected` | Anomaly | Incident / never drop | Yes | Metric, value, baseline, trend |
 | `FileAccessObserved` | Anomaly | Incident / never drop | Yes | Watched path (redacted), operation, process, pid, source (`fs_usage` or `kqueue`), coalesced count |
 | `PowerAnomalyDetected` | Anomaly | Incident / never drop | Yes | Phase (started/ended), process, pid, CPU avg/peak, window, energy mW, wakeups/s, on battery, threshold, duration |
+| `ProcessGraphSnapshot` | Telemetry | Routine / drop oldest | Yes | Graph JSON (nodes, edges, truncated), counts |
 | `BehaviorObserved` | Anomaly | Incident / never drop | Yes | Action (`[a-z_]{1,32}`), subsystem, category, pid |
 | `DiagnosticEscalationRequested` | Diagnostics | Control / never drop | No | Reason, verbosity level, duration |
 | `IncidentBundleReady` | Diagnostics | Incident / never drop | Yes | Bundle hash, frozen rings, deep capture, baseline diff |
@@ -169,7 +171,7 @@ The main changes from the first draft: the new event types for user-visible erro
 
 ## 8. Actor responsibility matrix
 
-Fourteen actors, each with one job. Collectors only observe, the Anomaly actor only judges, the Diagnostics actor only captures, and only the PII filter can produce egress events.
+Fifteen actors, each with one job. Collectors only observe, the Anomaly actor only judges, the Diagnostics actor only captures, and only the PII filter can produce egress events.
 
 | Actor | Single responsibility | Subscribes to | Emits |
 | --- | --- | --- | --- |
@@ -183,6 +185,7 @@ Fourteen actors, each with one job. Collectors only observe, the Anomaly actor o
 | Anomaly Detection | Judge hangs, crash loops and resource anomalies against thresholds and baseline | snapshots, lifecycle, logs, UI events | `ProcessHangDetected`, `ResourceAnomalyDetected`, `DiagnosticEscalationRequested` |
 | Behavior Detector | Judge the app's behavior log lines (category `behavior`, `robot action: <name>`); cap per minute | `LogRecordObserved` | `BehaviorObserved` |
 | System Monitor | All-process mode: crash reports and crash-signal exits for every process; a 5 s sweep of every process feeding the power and memory-growth rules | crash reports, kqueue exits, libproc, `proc_pid_rusage`, IOKit power source | `ProcessCrashDetected` / `ResourceAnomalyDetected` (scope `system`), `PowerAnomalyDetected` |
+| Process Graph | Every 60 s: read each process's parent, sockets, pipes and files (libproc), match peers into an interaction graph | libproc | `ProcessGraphSnapshot` |
 | Diagnostics | Freeze rings, raise log verbosity, take budgeted deep captures, compute baseline diff, run allowlisted probes | anomaly events, `ProbeRequested` | `IncidentBundleReady`, `ProbeResultReady` |
 | PII Filter | Redact egress-eligible events and wrap them in CloudEvents | egress-eligible types only | `CloudEventSanitized` |
 | Cloud Client | TLS 1.3 + mTLS egress; ack tracking | `CloudEventSanitized` | `SpooledEvent`, `TelemetryDelivered`, `NetworkStatusChanged` |
@@ -342,6 +345,50 @@ every process, while the target keeps its full-fidelity actors.
   - Without root, only the user's own processes are read.
   - macOS's `.spin` / `.hang` / `.diag` reports aren't parsed yet.
   - Hangs and dialogs stay limited to the target.
+
+
+### 9.11 Asset graph: how processes interact (FR-23)
+
+`--process-graph` (on in the demo) adds the **Process Graph** actor. Every 60 s it reads every process through
+libproc: its parent and owner, and its file descriptors (`PROC_PIDLISTFDS`). For each socket it reads
+`PROC_PIDFDSOCKETINFO`, for each pipe `PROC_PIDFDPIPEINFO`, and for each file `PROC_PIDFDVNODEPATHINFO`. A
+portable builder (`ieso/core/process_graph.hpp`) turns that into a graph.
+
+| Edge | Matched by |
+| --- | --- |
+| parent | `ppid` |
+| unix | one socket's peer pcb (`unsi_conn_pcb`) is the other socket's pcb |
+| pipe | one end's peer handle is the other end's handle |
+| loopback | TCP over `127.0.0.1` / `::1` between two local processes, labeled with the service port |
+| network | TCP to a remote host: a node per host, labeled with the port |
+| owner | a user node (one per account owning processes) to each process shown that it owns; drawn by the control plane |
+| file | a file open in at least two *different* programs; bundle contents, system paths and one app's own helpers sharing its files are noise |
+
+- **Size and cost.** About 670 processes give about 840 nodes and 600 edges in 60–130 ms per pass, with caps of
+  1000 nodes and 4000 edges. Over a cap, IPC is kept first, then network, lineage and files, and processes with no
+  interaction are dropped first (as root a Mac has about 1000 processes). A pass over 2 s skips the next one.
+- **Delivery.** The Cloud Client sends snapshots to the control plane's `POST /v1/graph`. They're never spooled: a
+  fresh one follows within a minute.
+- **Storage and API.**
+  - The control plane keeps snapshots for 24 h (gzipped, per endpoint).
+  - `GET /v1/admin/graph?endpoint=&at=` flattens the snapshot at or before `at` for Grafana's Node Graph panel,
+    with edge colors per kind and nodes in red when that process had an incident in the 15 minutes before.
+  - Filters: `kinds`, `process` (a node and its neighbors) and `hide_parent`.
+- **Grafana.** The **Ieso - asset graph** dashboard reads the API through the Infinity data source. Its time range
+  picks the snapshot, so you can go back to the moment of an incident.
+- **Users.** People's accounts leave the Mac only as `user-<first 24 hex of user_ref>` (FR-18, whatever
+  `--process-names` says; 24 because the redactor treats 32+ hex as a secret), or as "unidentified user" without
+  `--identity-key`. The control plane resolves them from the graph's tenant directory. System accounts (uid < 500)
+  stay as they are. In Grafana user nodes are bigger, yellow, with a person icon.
+- **Privacy.** Process names follow `--process-names`, as keyed hashes unless the tenant opts in. File paths are
+  redacted (home → `/Users/<user>`), remote IP addresses are hashed, and ports are kept.
+- **Host names (`--resolve-hosts`, tenant opt-in, on in the demo).** Remote hosts are named by reverse DNS
+  (PTR) on the Mac, off the pass thread and cached (4096 answers), so a new host is named from the next snapshot on
+  and a pass never waits for DNS. Off by default: names can reveal visited sites and LAN device names. The node id
+  keeps the hashed address. PTR names are the server's, not always the name the app dialed (`lb-…github.com`); the
+  graph shows the domain inside the node.
+- **Limits.** XPC and Mach messages, macOS's main IPC, aren't visible from outside without Endpoint Security.
+  Without root, only the user's own processes' descriptors are read. UDP isn't graphed.
 
 ## 10. Remote investigation and the AI investigator
 

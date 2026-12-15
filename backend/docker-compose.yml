@@ -77,11 +77,12 @@ services:
       GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
       GF_AUTH_DISABLE_LOGIN_FORM: "true"
       GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/provisioning/dashboards/ieso-endpoint.json
+      GF_INSTALL_PLUGINS: "yesoreyeram-infinity-datasource 3.7.1"   # FR-23: Node Graph reads the control plane's graph API
     volumes:
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
       - grafana-data:/var/lib/grafana
     ports: ["3000:3000"]
-    depends_on: [prometheus, loki]
+    depends_on: [prometheus, loki, control-plane]
     restart: unless-stopped
 
   # ---- Step 4: fleet simulation and investigator (run on demand: docker compose run --rm sim / investigator ...) ----

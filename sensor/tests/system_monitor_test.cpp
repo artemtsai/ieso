@@ -36,7 +36,9 @@ TEST(SystemMonitor, PowerAndCrashFromRealProcesses) {
   std::unique_ptr<Subprocess> burner;
   ASSERT_EQ(Subprocess::Spawn({"/usr/bin/awk", "BEGIN{while(1){}}"}, burner), SRESULT::Ok);  // busy, no output
   std::unique_ptr<Subprocess> crasher;
-  ASSERT_EQ(Subprocess::Spawn({"/bin/sh", "-c", "sleep 2; kill -SEGV $$"}, crasher), SRESULT::Ok);
+  // Lives 5 s: the monitor must have seen it in a sweep before it dies, and under ASan with ~700 processes on the
+  // Mac the first sweeps can take seconds.
+  ASSERT_EQ(Subprocess::Spawn({"/bin/sh", "-c", "sleep 5; kill -SEGV $$"}, crasher), SRESULT::Ok);
 
   const auto burner_started = [&] {  // other busy processes on the Mac may trip the rule too: wait for ours
     std::vector<std::shared_ptr<const PowerAnomalyDetected>> p;

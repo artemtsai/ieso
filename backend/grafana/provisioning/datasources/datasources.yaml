@@ -9,3 +9,9 @@ datasources:
     uid: loki
     type: loki
     url: http://loki:3100
+  - name: Ieso API
+    uid: ieso-api
+    type: yesoreyeram-infinity-datasource
+    jsonData:
+      # FR-23 asset graph: the control plane's internal graph API (backend network only, like the investigator)
+      allowedHosts: ["http://control-plane:8000"]

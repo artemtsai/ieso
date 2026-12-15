@@ -1,0 +1,569 @@
+{
+  "uid": "ieso-asset-graph",
+  "title": "Ieso - asset graph",
+  "tags": [
+    "ieso"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 3,
+  "editable": true,
+  "time": {
+    "from": "now-30m",
+    "to": "now"
+  },
+  "refresh": "1m",
+  "description": "FR-23: every process on the endpoint and how they interact (parent, Unix sockets, pipes, loopback TCP, network, shared files), as of the end of the time range. Red nodes had an incident in the 15 minutes before. XPC/Mach IPC is not visible without Endpoint Security.",
+  "templating": {
+    "list": [
+      {
+        "name": "endpoint",
+        "label": "endpoint",
+        "type": "query",
+        "datasource": {
+          "type": "yesoreyeram-infinity-datasource",
+          "uid": "ieso-api"
+        },
+        "query": {
+          "infinityQuery": {
+            "refId": "variable",
+            "type": "json",
+            "source": "url",
+            "parser": "backend",
+            "format": "table",
+            "url": "http://control-plane:8000/v1/admin/graph/endpoints",
+            "url_options": {
+              "method": "GET"
+            },
+            "root_selector": "",
+            "columns": [
+              {
+                "selector": "endpoint",
+                "text": "endpoint",
+                "type": "string"
+              }
+            ]
+          },
+          "queryType": "infinity"
+        },
+        "refresh": 1,
+        "includeAll": false,
+        "multi": false,
+        "current": {
+          "text": "ep-demo",
+          "value": "ep-demo"
+        }
+      },
+      {
+        "name": "kinds",
+        "label": "Edges",
+        "type": "custom",
+        "query": "owner,parent,unix,pipe,loopback,network,file",
+        "multi": true,
+        "includeAll": true,
+        "allValue": "",
+        "current": {
+          "text": [
+            "owner",
+            "unix",
+            "pipe",
+            "loopback",
+            "network"
+          ],
+          "value": [
+            "owner",
+            "unix",
+            "pipe",
+            "loopback",
+            "network"
+          ]
+        }
+      },
+      {
+        "name": "ipc_only",
+        "label": "Hide lineage",
+        "type": "custom",
+        "query": "no : 0,yes : 1",
+        "current": {
+          "text": "yes",
+          "value": "1"
+        }
+      },
+      {
+        "name": "people_only",
+        "label": "People only (hide system accounts)",
+        "type": "custom",
+        "query": "no : 0,yes : 1",
+        "hide": 0,
+        "multi": false,
+        "includeAll": false,
+        "current": {
+          "text": "yes",
+          "value": "1"
+        },
+        "options": [
+          {
+            "text": "no",
+            "value": "0",
+            "selected": false
+          },
+          {
+            "text": "yes",
+            "value": "1",
+            "selected": true
+          }
+        ]
+      },
+      {
+        "name": "user_procs",
+        "label": "User processes only",
+        "type": "custom",
+        "query": "no : 0,yes : 1",
+        "hide": 0,
+        "multi": false,
+        "includeAll": false,
+        "current": {
+          "text": "yes",
+          "value": "1"
+        },
+        "options": [
+          {
+            "text": "no",
+            "value": "0",
+            "selected": false
+          },
+          {
+            "text": "yes",
+            "value": "1",
+            "selected": true
+          }
+        ]
+      },
+      {
+        "name": "process",
+        "label": "Focus process",
+        "type": "textbox",
+        "query": "",
+        "current": {
+          "text": "",
+          "value": ""
+        }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 3,
+      "type": "row",
+      "title": "Process interactions",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 1,
+      "type": "nodeGraph",
+      "title": "Process interactions (end of the time range)",
+      "datasource": {
+        "type": "yesoreyeram-infinity-datasource",
+        "uid": "ieso-api"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 18,
+        "h": 22
+      },
+      "description": "Nodes: processes (blue; red = incident in the last 15 min), remote hosts (orange, IPs hashed), shared files (green). Edge colors: parent gray, Unix socket purple, pipe blue, loopback teal, network orange, file green. Click a node for links; set 'Focus process' to see one process and its neighbours.",
+      "targets": [
+        {
+          "refId": "nodes",
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "ieso-api"
+          },
+          "type": "json",
+          "source": "url",
+          "parser": "backend",
+          "format": "node-graph-nodes",
+          "url": "http://control-plane:8000/v1/admin/graph",
+          "url_options": {
+            "method": "GET",
+            "params": [
+              {
+                "key": "endpoint",
+                "value": "$endpoint"
+              },
+              {
+                "key": "at",
+                "value": "${__to}"
+              },
+              {
+                "key": "kinds",
+                "value": "${kinds:csv}"
+              },
+              {
+                "key": "process",
+                "value": "$process"
+              },
+              {
+                "key": "hide_parent",
+                "value": "$ipc_only"
+              },
+              {
+                "key": "table",
+                "value": "nodes"
+              },
+              {
+                "key": "people_only",
+                "value": "$people_only"
+              },
+              {
+                "key": "user_processes",
+                "value": "$user_procs"
+              }
+            ]
+          },
+          "root_selector": "",
+          "columns": [
+            {
+              "selector": "id",
+              "text": "id",
+              "type": "string"
+            },
+            {
+              "selector": "title",
+              "text": "title",
+              "type": "string"
+            },
+            {
+              "selector": "subtitle",
+              "text": "subtitle",
+              "type": "string"
+            },
+            {
+              "selector": "mainstat",
+              "text": "mainstat",
+              "type": "string"
+            },
+            {
+              "selector": "secondarystat",
+              "text": "secondarystat",
+              "type": "string"
+            },
+            {
+              "selector": "color",
+              "text": "color",
+              "type": "string"
+            },
+            {
+              "selector": "icon",
+              "text": "icon",
+              "type": "string"
+            },
+            {
+              "selector": "nodeRadius",
+              "text": "nodeRadius",
+              "type": "number"
+            },
+            {
+              "selector": "detail__name",
+              "text": "detail__name",
+              "type": "string"
+            },
+            {
+              "selector": "detail__links",
+              "text": "detail__links",
+              "type": "number"
+            },
+            {
+              "selector": "detail__kind",
+              "text": "detail__kind",
+              "type": "string"
+            },
+            {
+              "selector": "detail__uid",
+              "text": "detail__uid",
+              "type": "string"
+            },
+            {
+              "selector": "detail__incident",
+              "text": "detail__incident",
+              "type": "string"
+            }
+          ]
+        },
+        {
+          "refId": "edges",
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "ieso-api"
+          },
+          "type": "json",
+          "source": "url",
+          "parser": "backend",
+          "format": "node-graph-edges",
+          "url": "http://control-plane:8000/v1/admin/graph",
+          "url_options": {
+            "method": "GET",
+            "params": [
+              {
+                "key": "endpoint",
+                "value": "$endpoint"
+              },
+              {
+                "key": "at",
+                "value": "${__to}"
+              },
+              {
+                "key": "kinds",
+                "value": "${kinds:csv}"
+              },
+              {
+                "key": "process",
+                "value": "$process"
+              },
+              {
+                "key": "hide_parent",
+                "value": "$ipc_only"
+              },
+              {
+                "key": "table",
+                "value": "edges"
+              },
+              {
+                "key": "people_only",
+                "value": "$people_only"
+              },
+              {
+                "key": "user_processes",
+                "value": "$user_procs"
+              }
+            ]
+          },
+          "root_selector": "",
+          "columns": [
+            {
+              "selector": "id",
+              "text": "id",
+              "type": "string"
+            },
+            {
+              "selector": "source",
+              "text": "source",
+              "type": "string"
+            },
+            {
+              "selector": "target",
+              "text": "target",
+              "type": "string"
+            },
+            {
+              "selector": "mainstat",
+              "text": "mainstat",
+              "type": "string"
+            },
+            {
+              "selector": "color",
+              "text": "color",
+              "type": "string"
+            },
+            {
+              "selector": "detail__kind",
+              "text": "detail__kind",
+              "type": "string"
+            }
+          ]
+        }
+      ],
+      "options": {
+        "nodes": {},
+        "edges": {}
+      },
+      "fieldConfig": {
+        "defaults": {
+          "links": [
+            {
+              "title": "Focus the graph on ${__data.fields.detail__name}",
+              "url": "/d/ieso-asset-graph/ieso-asset-graph?orgId=1&${endpoint:queryparam}&var-process=${__data.fields.detail__name}&${__url_time_range}"
+            },
+            {
+              "title": "Detections for ${__data.fields.detail__name}",
+              "url": "/d/ieso-endpoint/ieso-endpoint-timeline?orgId=1&var-endpoint=${endpoint}&${__url_time_range}"
+            }
+          ]
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 2,
+      "type": "table",
+      "title": "Top talkers",
+      "datasource": {
+        "type": "yesoreyeram-infinity-datasource",
+        "uid": "ieso-api"
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 1,
+        "w": 6,
+        "h": 22
+      },
+      "description": "Nodes with the most interactions in this snapshot (edge count). Red rows had an incident.",
+      "targets": [
+        {
+          "refId": "talkers",
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "ieso-api"
+          },
+          "type": "json",
+          "source": "url",
+          "parser": "backend",
+          "format": "table",
+          "url": "http://control-plane:8000/v1/admin/graph",
+          "url_options": {
+            "method": "GET",
+            "params": [
+              {
+                "key": "endpoint",
+                "value": "$endpoint"
+              },
+              {
+                "key": "at",
+                "value": "${__to}"
+              },
+              {
+                "key": "kinds",
+                "value": "${kinds:csv}"
+              },
+              {
+                "key": "process",
+                "value": "$process"
+              },
+              {
+                "key": "hide_parent",
+                "value": "$ipc_only"
+              },
+              {
+                "key": "table",
+                "value": "nodes"
+              },
+              {
+                "key": "people_only",
+                "value": "$people_only"
+              },
+              {
+                "key": "user_processes",
+                "value": "$user_procs"
+              }
+            ]
+          },
+          "root_selector": "",
+          "columns": []
+        }
+      ],
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "id": true,
+              "color": true,
+              "detail__uid": true,
+              "secondarystat": true,
+              "mainstat": true,
+              "title": true
+            },
+            "indexByName": {
+              "detail__name": 0,
+              "detail__links": 1,
+              "subtitle": 2,
+              "detail__kind": 3,
+              "detail__incident": 4
+            },
+            "renameByName": {
+              "detail__name": "Process / node",
+              "detail__links": "Links",
+              "subtitle": "Detail",
+              "detail__kind": "Kind",
+              "detail__incident": "Incident"
+            }
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "sort": [
+              {
+                "field": "Links",
+                "desc": true
+              }
+            ]
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Incident"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "yes": {
+                        "color": "red",
+                        "index": 0
+                      },
+                      "no": {
+                        "color": "text",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    }
+  ],
+  "links": [
+    {
+      "title": "Endpoint timeline",
+      "type": "link",
+      "icon": "dashboard",
+      "tooltip": "Detections, reports and evidence",
+      "url": "/d/ieso-endpoint/ieso-endpoint",
+      "includeVars": false,
+      "keepTime": true,
+      "targetBlank": false,
+      "asDropdown": false,
+      "tags": []
+    }
+  ]
+}

@@ -21,6 +21,7 @@ in an `IEventSource` thread with a stop flag and bounded waits. C objects are ow
 | Stacks | `/usr/bin/sample <pid> <seconds>` | `macos_diagnostics_platform::capture_stacks` | same user (root for others) |
 | Watched files (FR-19) | kqueue `EVFILT_VNODE` on `open(O_EVTONLY)` fds; `/usr/bin/fs_usage -w -f filesys -e <own pid>` | `actors/file_watcher` | none for kqueue; **root** for `fs_usage` |
 | Thread → pid | `proc_pidinfo(pid, PROC_PIDTHREADID64INFO, tid)` across all pids (`pid_of_thread`) | `platform/macos/proc_info` | root for other users' processes |
+| Asset graph (FR-23) | `PROC_PIDLISTFDS`; per fd `PROC_PIDFDSOCKETINFO` (`soi_pcb`, `unsi_conn_pcb`, `tcpsi_ini`), `PROC_PIDFDPIPEINFO` (`pipe_handle`, `pipe_peerhandle`), `PROC_PIDFDVNODEPATHINFO` | `platform/macos/proc_fds`, `actors/process_graph` | root for other users' descriptors |
 | All processes (FR-21/22) | `proc_listallpids` sweep 5 s; `PROC_PIDTASKINFO`; `proc_pid_rusage(RUSAGE_INFO_V4)` (`ri_billed_energy`, wakeups); kqueue `NOTE_EXIT` per pid; IOKit `IOPSGetProvidingPowerSourceType` | `actors/system_monitor` | root for other users' and system processes |
 | Process owner (FR-18) | `proc_pidinfo(PROC_PIDTBSDINFO)` → `pbi_uid`; `getpwuid_r`; `getgrouplist` + `getgrgid_r` | `platform/macos/macos_identity_source`, used only by `pii_filter` | none |
 
@@ -102,6 +103,16 @@ in an `IEventSource` thread with a stop flag and bounded waits. C objects are ow
 - **A piped child that writes fast (`yes`) blocks on its pipe and uses little CPU.** Burn CPU with a silent loop.
 - **Real Macs are noisy:** VS Code helpers, `mds` and browsers cross 10 % routinely. That's what the allowlist and
   the 60 s window are for.
+
+- **An empty CFRunLoop returns at once.** With no AXObserver attached (target not running),
+  `CFRunLoopRunInMode(..., 0.25, ...)` returns `kCFRunLoopRunFinished` immediately; a loop around it spins a core.
+  Sleep the interval when it does.
+- **Asset graph: a connection is seen from both ends.** Fold the two views into one edge (loopback edges use the
+  service port, the lower one), or every connection is drawn twice.
+- **Ports in `in_sockinfo` are in network byte order** (`ntohs`).
+- **Shared-file noise is huge:** every helper of an app maps its bundle and profile. Keep only files shared by
+  *different* programs.
+- **IDs must not hide PII from the redactor:** it skips digits right after `:`, so remote node ids use `r/<ip>`.
 
 ## Permissions in production (DESIGN §2, privilege tiers)
 An MDM PPPC profile grants Accessibility (and FDA if a probe needs it) to the sensor binary silently. In the demo,

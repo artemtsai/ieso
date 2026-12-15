@@ -8,11 +8,14 @@
 
 #include "ieso/core/hmac.hpp"
 #include "ieso/core/json.hpp"
+#include "ieso/core/process_graph.hpp"
 #include "ieso/core/trace.hpp"
 
 namespace ieso {
 namespace {
 constexpr std::string_view kComponent = "pii";
+constexpr std::int64_t kFirstHumanUid = 500;       ///< macOS: people's accounts start at 501; below: system.
+constexpr std::int64_t kLastHumanUid = 0x7fffffff;  ///< Above: "nobody" (uid -2 = 4294967294) and kin.
 }  // namespace
 
 PiiFilter::PiiFilter(EventBus& bus, EventFactory& factory, Redactor redactor, IdentityStamping identity)
@@ -118,7 +121,58 @@ SRESULT PiiFilter::observe(const Event& ev) {
   return SRESULT::Ok;
 }
 
+SRESULT PiiFilter::pseudonym(const std::string& name, std::string& out) const {
+  out = "unmanaged process";
+  if (identity_.key.key.empty() || name.empty()) return SRESULT::Ok;
+  std::string mac;
+  HS_RETURN_IF_FAILED(hmac_sha256(identity_.key.key, identity_.key.tenant + "|process|" + name, mac));
+  out = "proc-" + mac.substr(0, 12);
+  return SRESULT::Ok;
+}
+
+SRESULT PiiFilter::user_alias(const GraphNode& user, std::string& out) const {
+  if (user.uid < kFirstHumanUid || user.uid > kLastHumanUid) {  // root, _windowserver, nobody: not people
+    out = user.name;
+    return SRESULT::Ok;
+  }
+  out = "unidentified user";
+  if (identity_.key.key.empty()) return SRESULT::Ok;  // without a key no identity leaves the Mac
+  std::string ref;
+  HS_RETURN_IF_FAILED(user_ref(identity_.key, user.name, ref));
+  out = "user-" + ref.substr(0, 24);
+  return SRESULT::Ok;
+}
+
 SRESULT PiiFilter::process_names(const Event& ev, Fields& fields) const {
+  if (dynamic_cast<const ProcessGraphSnapshot*>(&ev) != nullptr) {  // FR-23: names inside the graph JSON
+    for (Field& f : fields) {
+      if (f.key != "graph" || !std::holds_alternative<std::string>(f.value)) continue;
+      std::string& json = std::get<std::string>(f.value);
+      std::string renamed;
+      if (!identity_.plain_process_names) {
+        std::vector<std::string> names;
+        HS_RETURN_IF_FAILED(graph_process_names(json, names));
+        std::vector<std::string> pseudonyms(names.size());
+        for (std::size_t i = 0; i < names.size(); ++i) HS_RETURN_IF_FAILED(pseudonym(names[i], pseudonyms[i]));
+        HS_RETURN_IF_FAILED(graph_rename_processes(json, names, pseudonyms, renamed));
+        json = std::move(renamed);
+      }
+      std::vector<GraphNode> users;  // people's account names never leave in plain text, whatever the opt-in
+      HS_RETURN_IF_FAILED(graph_nodes_of_kind(json, "user", users));
+      if (users.empty()) continue;
+      std::vector<std::string> from;
+      std::vector<std::string> to;
+      for (const GraphNode& u : users) {
+        std::string alias;
+        HS_RETURN_IF_FAILED(user_alias(u, alias));
+        from.push_back(u.name);
+        to.push_back(std::move(alias));
+      }
+      HS_RETURN_IF_FAILED(graph_rename_nodes(json, "user", from, to, renamed));
+      json = std::move(renamed);
+    }
+    return SRESULT::Ok;
+  }
   bool system = dynamic_cast<const PowerAnomalyDetected*>(&ev) != nullptr;
   if (const auto* c = dynamic_cast<const ProcessCrashDetected*>(&ev)) system = c->scope == "system";
   if (const auto* r = dynamic_cast<const ResourceAnomalyDetected*>(&ev)) system = r->scope == "system";
@@ -127,25 +181,21 @@ SRESULT PiiFilter::process_names(const Event& ev, Fields& fields) const {
   for (const Field& f : fields) {
     if (f.key == "process" && std::holds_alternative<std::string>(f.value)) name = std::get<std::string>(f.value);
   }
-  std::string pseudonym = "unmanaged process";
-  if (!identity_.key.key.empty() && !name.empty()) {
-    std::string mac;
-    HS_RETURN_IF_FAILED(hmac_sha256(identity_.key.key, identity_.key.tenant + "|process|" + name, mac));
-    pseudonym = "proc-" + mac.substr(0, 12);
-  }
+  std::string alias;
+  HS_RETURN_IF_FAILED(pseudonym(name, alias));
   Fields out;
   for (Field& f : fields) {
     if (f.key == "backtrace") continue;  // frames name images: dropped for other processes
     if (std::holds_alternative<std::string>(f.value)) {
       std::string& v = std::get<std::string>(f.value);
       if (f.key == "process" || f.key == "bundle_id") {
-        v = f.key == "process" ? pseudonym : std::string();
+        v = f.key == "process" ? alias : std::string();
         f.verbatim = true;  // a keyed hash: the long-hex rule must not mangle it
       } else if (!name.empty()) {  // every other string: signature, module, report path, reasons
         std::size_t at = v.find(name);
         while (at != std::string::npos) {  // bounded by the string length
-          v.replace(at, name.size(), pseudonym);  // "Safari+0x1a2 EXC_BAD_ACCESS" -> "proc-..+0x1a2 ..."
-          at = v.find(name, at + pseudonym.size());
+          v.replace(at, name.size(), alias);  // "Safari+0x1a2 EXC_BAD_ACCESS" -> "proc-..+0x1a2 ..."
+          at = v.find(name, at + alias.size());
         }
       }
     }

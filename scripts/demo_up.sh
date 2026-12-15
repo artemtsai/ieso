@@ -101,7 +101,8 @@ nohup ${RUN[@]+"${RUN[@]}"} "$SENSOR" --target DemoApp --data-dir "$DATA" --log-
   --probe-key "$CERTS/probe-signing.pub.pem" --app-backend https://app-backend:9443/health \
   --demo-proxy http://localhost:8889 --app-backend-direct localhost:9443 \
   --identity-key "$CERTS/identity-hmac.key" --file-watch-policy "$POLICY" \
-  --system-wide --process-names plain --power-allowlist "${IESO_POWER_ALLOWLIST:-}" >"$DATA/sensor.log" 2>&1 &
+  --system-wide --process-names plain --power-allowlist "${IESO_POWER_ALLOWLIST:-}" --process-graph --resolve-hosts \
+  >"$DATA/sensor.log" 2>&1 &
 echo $! >"$DATA/sensor.pid"
 for _ in $(seq 1 30); do grep -q "backend reachable: online" "$DATA/sensor.log" 2>/dev/null && break; sleep 1; done
 if ! grep -q "backend reachable: online" "$DATA/sensor.log"; then
@@ -133,6 +134,7 @@ cat <<EOF
     Break the app: click a button in the DemoApp window, or
                    scripts/demo_fault.sh crash | hang | leak | network | permission
     Watch a file:  DemoApp's "Watched file" group, or scripts/demo_fault.sh file [PATH]
+    Asset graph:   http://localhost:3000/d/ieso-asset-graph/ieso-asset-graph?orgId=1&var-endpoint=$EP (first snapshot ~5 s)
     Sensor log:    tail -f $DATA/sensor.log
     Stop:          scripts/demo_down.sh
 EOF
