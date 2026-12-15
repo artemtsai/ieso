@@ -97,13 +97,19 @@ SRESULT PiiFilter::refs_for(std::int64_t pid, std::string& user, std::string& gr
 SRESULT PiiFilter::observe(const Event& ev) {
   bool enabled = false;
   HS_RETURN_IF_FAILED(identity_enabled(enabled));
-  if (const auto* access = dynamic_cast<const FileAccessObserved*>(&ev)) {
-    // FR-19: who touched the file is the accessing process's owner, not the target app's.
+  // FR-19: who touched the file is the accessing process's owner; FR-24: an AI workload's is its root's owner.
+  // Never the target app's owner.
+  std::int64_t own_pid = -1;
+  if (const auto* access = dynamic_cast<const FileAccessObserved*>(&ev)) own_pid = access->pid;
+  if (const auto* ai = dynamic_cast<const AiWorkloadStarted*>(&ev)) own_pid = ai->owner_pid;
+  if (const auto* ai = dynamic_cast<const AiToolUsed*>(&ev)) own_pid = ai->owner_pid;
+  if (const auto* ai = dynamic_cast<const AiInferenceObserved*>(&ev)) own_pid = ai->owner_pid;
+  if (own_pid >= 0) {
     accessor_user_ref_.clear();
     accessor_group_refs_.clear();
     accessor_names_.clear();
-    if (enabled && access->pid > 0) {
-      (void)refs_for(access->pid, accessor_user_ref_, accessor_group_refs_, accessor_names_);  // exited: no identity
+    if (enabled && own_pid > 0) {
+      (void)refs_for(own_pid, accessor_user_ref_, accessor_group_refs_, accessor_names_);  // exited: no identity
     }
     return SRESULT::Ok;
   }
@@ -174,6 +180,14 @@ SRESULT PiiFilter::process_names(const Event& ev, Fields& fields) const {
     }
     return SRESULT::Ok;
   }
+  const std::vector<std::string>* hide = nullptr;  // FR-24: names the AI Workload actor marked private
+  if (const auto* ai = dynamic_cast<const AiWorkloadStarted*>(&ev)) hide = &ai->private_names;
+  if (const auto* ai = dynamic_cast<const AiToolUsed*>(&ev)) hide = &ai->private_names;
+  if (const auto* ai = dynamic_cast<const AiInferenceObserved*>(&ev)) hide = &ai->private_names;
+  if (hide != nullptr) {
+    if (identity_.plain_process_names) return SRESULT::Ok;
+    return hide_names(*hide, fields);
+  }
   bool system = dynamic_cast<const PowerAnomalyDetected*>(&ev) != nullptr;
   if (const auto* c = dynamic_cast<const ProcessCrashDetected*>(&ev)) system = c->scope == "system";
   if (const auto* r = dynamic_cast<const ResourceAnomalyDetected*>(&ev)) system = r->scope == "system";
@@ -206,6 +220,37 @@ SRESULT PiiFilter::process_names(const Event& ev, Fields& fields) const {
   return SRESULT::Ok;
 }
 
+SRESULT PiiFilter::own_identity(const Event& ev, bool& out) {
+  out = dynamic_cast<const FileAccessObserved*>(&ev) != nullptr ||
+         dynamic_cast<const AiWorkloadStarted*>(&ev) != nullptr || dynamic_cast<const AiToolUsed*>(&ev) != nullptr ||
+         dynamic_cast<const AiInferenceObserved*>(&ev) != nullptr;
+  return SRESULT::Ok;
+}
+
+SRESULT PiiFilter::hide_names(const std::vector<std::string>& names, Fields& fields) const {
+  for (std::size_t n = 0; n < names.size() && n < 16; ++n) {
+    const std::string& name = names[n];
+    if (name.size() < 2) continue;  // a one-letter name would rewrite every string
+    std::string alias;
+    HS_RETURN_IF_FAILED(pseudonym(name, alias));
+    for (Field& f : fields) {
+      if (f.key == "workload_id" || !std::holds_alternative<std::string>(f.value)) continue;
+      std::string& v = std::get<std::string>(f.value);
+      if (v == name) {
+        v = alias;
+        f.verbatim = true;  // a keyed hash: the long-hex rule must not mangle it
+        continue;
+      }
+      std::size_t at = v.find(name);
+      while (at != std::string::npos) {  // bounded by the string length
+        v.replace(at, name.size(), alias);  // "node:my-agent" -> "node:proc-.."
+        at = v.find(name, at + alias.size());
+      }
+    }
+  }
+  return SRESULT::Ok;
+}
+
 SRESULT PiiFilter::name_target(const Event& ev, Fields& fields) const {
   const std::string& target = identity_.target_name;
   if (ev.hdr.cls != EventClass::Incident || target.empty() || target == "*") return SRESULT::Ok;
@@ -224,7 +269,9 @@ SRESULT PiiFilter::name_target(const Event& ev, Fields& fields) const {
 }
 
 SRESULT PiiFilter::stamp(const Event& ev, Fields& fields) const {
-  if (dynamic_cast<const FileAccessObserved*>(&ev) != nullptr) {  // the accessor, never the target owner
+  bool own = false;
+  HS_RETURN_IF_FAILED(own_identity(ev, own));
+  if (own) {  // the accessor or the AI workload's owner, never the target owner
     if (accessor_user_ref_.empty()) return SRESULT::Ok;
     fields.push_back({"user_ref", FieldValue{accessor_user_ref_}, false, true});
     fields.push_back({"group_refs", FieldValue{accessor_group_refs_}, false, true});

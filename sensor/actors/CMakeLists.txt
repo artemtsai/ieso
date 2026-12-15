@@ -15,6 +15,7 @@ target_link_libraries(ieso_actors PUBLIC ieso_core CURL::libcurl)
 
 if(APPLE)
   add_library(ieso_actors_macos STATIC
+    ai_workload/ai_workload.cpp
     file_watcher/file_watcher.cpp
     log_collector/log_collector.cpp
     process_graph/process_graph.cpp

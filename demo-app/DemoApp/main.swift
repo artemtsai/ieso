@@ -24,6 +24,7 @@ let appLog = Logger(subsystem: "com.ieso.demoapp", category: "app")
 /// Robot actions. The sensor's Behavior Detector reads "robot action: <name>" lines in this category (FR-20).
 let robotLog = Logger(subsystem: "com.ieso.demoapp", category: "behavior")
 let netLog = Logger(subsystem: "com.ieso.demoapp", category: "network")
+let aiLog = Logger(subsystem: "com.ieso.demoapp", category: "ai")
 
 /// Pins the backend's own CA (anchor-only trust), like apps that ship their backend certificate.
 final class PinnedTrust: NSObject, URLSessionDelegate {
@@ -75,6 +76,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var watchStatus: NSTextField!
     var touchButtons: [NSButton] = []
     var behaviorStatus: NSTextField!
+    var aiStatus: NSTextField!
+    /// One long-lived session, so the connection to the AI API stays open between calls (the sensor's network
+    /// pass sees open connections only).
+    lazy var aiSession = URLSession(configuration: .default)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildWindow()
@@ -91,7 +96,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: UI
 
     private func buildWindow() {
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 640),
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 740),
                           styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
         window.title = "Robot"
         let root = NSStackView()
@@ -158,6 +163,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         fileStack.addArrangedSubview(watchStatus)
         root.addArrangedSubview(group("Data Protection", fileStack))
 
+        // Group 4: an AI assistant inside the app (FR-24): the sensor classifies the app as an AI workload from its
+        // traffic to an AI API, then reports the programs it runs as tools.
+        let aiStack = column()
+        aiStack.addArrangedSubview(row([NSButton(title: "Start AI workload", target: self, action: #selector(startAIWorkload)),
+                                        NSButton(title: "Ask AI (30 s)", target: self, action: #selector(askAI)),
+                                        NSButton(title: "Use tools", target: self, action: #selector(useTools))]))
+        aiStatus = NSTextField(labelWithString: "Assistant idle")
+        aiStatus.textColor = .secondaryLabelColor
+        aiStack.addArrangedSubview(aiStatus)
+        root.addArrangedSubview(group("AI Assistant", aiStack))
+
         window.contentView = root
         window.center()
         window.makeKeyAndOrderFront(nil)
@@ -206,6 +222,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case "power": self.faultBurnCPU()
             case "turn-left": self.turnLeft()
             case "turn-right": self.turnRight()
+            case "ai": self.startAIWorkload()
             default: appLog.error("unknown fault '\(fault, privacy: .public)'")
             }
         }
@@ -334,6 +351,62 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func turnLeft() { robot("turn_left", "turn left") }
 
     @objc func turnRight() { robot("turn_right", "turn right") }
+
+    // MARK: AI assistant (FR-24)
+
+    /// Ten small calls to Anthropic's API over 30 s, without an API key: each is refused (401), and no prompt or
+    /// account data is sent. The traffic is what the sensor sees: an app talking to a known AI API host.
+    @objc func askAI() {
+        aiStatus.stringValue = "Asking the AI…"
+        aiLog.info("assistant: asking the AI API")
+        for i in 0..<10 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 3) { [weak self] in
+                guard let self else { return }
+                var request = URLRequest(url: URL(string: "https://api.anthropic.com/v1/messages")!)
+                request.httpMethod = "POST"
+                request.timeoutInterval = 10
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+                let filler = String(repeating: "Plan the robot's next move. ", count: 40)  // ~1 KB, demo text only
+                request.httpBody = try? JSONSerialization.data(withJSONObject: [
+                    "model": "claude-opus-5-5", "max_tokens": 16,
+                    "messages": [["role": "user", "content": filler]]])
+                self.aiSession.dataTask(with: request) { _, response, error in
+                    let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                    aiLog.info("assistant: call \(i + 1, privacy: .public) answered \(code, privacy: .public)")
+                    DispatchQueue.main.async {
+                        self.aiStatus.stringValue = error != nil
+                            ? "AI API unreachable: \(error!.localizedDescription)"
+                            : "Call \(i + 1)/10 answered \(code) (no API key: refused, as intended)"
+                    }
+                }.resume()
+            }
+        }
+    }
+
+    /// The whole story in one click: ask first (that makes the app an AI workload), then run tools 20 s later,
+    /// while it is still talking to the API. Workload started, inference and new tools all follow.
+    @objc func startAIWorkload() {
+        askAI()
+        aiStatus.stringValue = "AI workload running: asking now, tools in 20 s"
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in self?.useTools() }
+    }
+
+    /// Programs an assistant would run for the user: each one is a new tool of the app's AI workload.
+    @objc func useTools() {
+        let tools: [[String]] = [["/usr/bin/git", "--version"], ["/bin/ls", "-l", "/tmp"],
+                                 ["/usr/bin/curl", "-s", "-m", "3", "-o", "/dev/null", "https://www.apple.com"]]
+        for argv in tools {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: argv[0])
+            p.arguments = Array(argv.dropFirst())
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            do { try p.run() } catch { aiLog.error("assistant: \(argv[0], privacy: .public) failed: \(error)") }
+        }
+        aiStatus.stringValue = "Ran git, ls and curl"
+        aiLog.info("assistant: ran tools")
+    }
 
     // MARK: Faults
 

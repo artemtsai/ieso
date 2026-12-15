@@ -113,6 +113,26 @@ in an `IEventSource` thread with a stop flag and bounded waits. C objects are ow
 - **Per-process network bytes: only `nettop`.** `nettop -P -L 1 -x -n -J bytes_in,bytes_out` (~0.1 s) lists
   processes with sockets and their *lifetime* totals. A process absent last pass that appears now has no rate yet
   (its first total is not one minute's). `proc_pid_rusage` has CPU, footprint and disk bytes but no network.
+- **eslogger (FR-24 exec events):** `/usr/bin/eslogger exec --format json`, macOS 13+, root **and** Full Disk Access
+  for the *responsible* app (Terminal or VS Code that ran sudo). Without FDA it prints an error and exits at once:
+  treat "no exec within the first run" as unavailable and fall back to polling. Exec JSON: `event.exec.target`
+  (`audit_token.pid`, `ppid`, `executable.path`, `signing_id`, `null` when unsigned) and `event.exec.args`.
+- **argv: `KERN_PROCARGS2`** = argc, exec path, NUL padding, then argc strings, then the environment (never read it).
+  Other users' processes need root. argv can hold secrets: use it locally to name a tool, never in an event.
+- **Mapped images: `PROC_PIDREGIONPATHINFO` walk** (next address = region start + size; bound it). System frameworks
+  are in the dyld shared cache and show as the cache file, so CoreML/MPSGraph are invisible; third-party dylibs and
+  mapped model files (`.gguf`, `.safetensors`) are visible.
+- **A copied platform binary is killed at launch** (exit 137): tests can't fake an agent with a copy of `/bin/sh`;
+  use an interpreter with a marker argument.
+- **Code signature of a running pid:** `SecCodeCopyGuestWithAttributes({kSecGuestAttributePid})` →
+  `SecCodeCopyStaticCode` → `SecCodeCopySigningInformation` (`kSecCodeInfoIdentifier`, `kSecCodeInfoTeamIdentifier`).
+  About a millisecond: cache it per executable path, skip platform binaries.
+- **`nettop -m tcp -L 1 -n -x -J bytes_in,bytes_out`** (~0.1 s CPU): one line per process (`name.pid`), then its
+  connections, `tcp4 a:p<->b:q` and `tcp6 a.p<->b.q` (port after the *last* dot), `*` for listeners, lifetime
+  bytes. Closed connections are gone: anything shorter than the pass interval is missed.
+- **AI API addresses:** resolve the hosts forward (getaddrinfo, NI_NUMERICHOST to match nettop's text). Google,
+  AWS, CloudFront and GitHub addresses also serve ordinary traffic (Chrome showed up as an "AI client" of Google):
+  mark those providers shared and never classify by them alone.
 - **Per-process GPU: the IORegistry, no root.** Walk each `IOAccelerator` subtree (`kIORegistryIterateRecursively`).
   A context has `IOUserClientCreator` = `"pid 226, WindowServer"` and `accumulatedGPUTime` (ns): a direct property on
   Intel/AMD, inside an `AppUsage` array on Apple silicon. Dedupe entries by registry entry id; sum per pid.

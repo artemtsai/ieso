@@ -38,11 +38,15 @@ INCIDENT_TYPES = {
     "com.ieso.FileAccessObserved": "file_access",  # FR-19: a process touched a watched file
     "com.ieso.BehaviorObserved": "behavior",       # FR-20: the app reported a device behavior (robot turn)
     "com.ieso.PowerAnomalyDetected": "power",      # all-process mode: sustained CPU / energy per process
+    "com.ieso.AiWorkloadStarted": "ai_workload",   # FR-24: a process was classified as AI
+    "com.ieso.AiToolUsed": "ai_tool",              # FR-24: an AI workload ran a program it had not used before
+    "com.ieso.AiInferenceObserved": "ai_inference",  # FR-24: an AI workload ran an inference (remote or local)
 }
+AI_KINDS = {"ai_workload", "ai_tool", "ai_inference"}
 
 
 # Detections shown in Grafana with the user and group (FR-18); bundles and probe results are not detections.
-DETECTION_KINDS = {"hang", "crash", "resource", "user_visible_error", "file_access", "behavior", "power"}
+DETECTION_KINDS = {"hang", "crash", "resource", "user_visible_error", "file_access", "behavior", "power"} | AI_KINDS
 IDENTITY_FIELDS = ("user_ref", "group_refs")
 # Well-known macOS groups, pre-resolved for every tenant so local memberships show by name without an import.
 WELL_KNOWN_GROUPS = ["staff", "admin", "everyone", "localaccounts", "wheel", "_developer", "_lpadmin", "_lpoperator",
@@ -106,6 +110,8 @@ def detection_category(kind: str, data: dict) -> str:
         return "behavior"
     if kind == "power":
         return "power"
+    if kind in AI_KINDS:
+        return "ai"
     if kind != "user_visible_error":
         return kind
     text = f"{data.get('window_title', '')} {data.get('dialog_text', '')}"
@@ -118,12 +124,34 @@ def detection_summary(kind: str, data: dict) -> str:
     """One-line description of a detection, as the Grafana markers show it."""
     text = _summary(kind, data)
     proc = data.get("process") or ""
-    if data.get("scope") == "system" and proc and kind != "power" and not text.startswith(proc):
+    if data.get("scope") == "system" and proc and kind != "power" and kind not in AI_KINDS \
+            and not text.startswith(proc):
         text = f"{proc}: {text}"  # all-process mode: say which process
     return text
 
 
+def _ai_summary(kind: str, data: dict) -> str:
+    """FR-24 lines: "Claude Code started (agent; signing:...)", "... used a new tool: git (cli)", inferences."""
+    if kind == "ai_workload":
+        return f"{data.get('product') or data.get('process') or 'AI workload'} started " \
+               f"({data.get('category', 'ai')}; {data.get('reasons') or 'no evidence recorded'})"
+    who = data.get("workload") or data.get("process") or "AI workload"
+    if kind == "ai_tool":
+        return f"{who} used a new tool: {data.get('tool', 'unknown')} ({data.get('tool_kind', 'cli')})"
+    secs = int(data.get("duration_ms") or 0) / 1000
+    span = f"{secs:.1f} s" if secs else "a moment"
+    mode = data.get("mode", "")
+    if mode == "local_gpu":
+        return f"{who}: local GPU inference, {span}, peak {int(data.get('gpu_peak_centi') or 0) / 100:.0f}% GPU"
+    sizes = f"{human_bytes(int(data.get('bytes_out') or 0))} out / {human_bytes(int(data.get('bytes_in') or 0))} in"
+    if mode == "local_runtime":
+        return f"{who}: local inference via {data.get('provider') or 'a model server'}, {sizes}, {span}"
+    return f"{who}: remote inference, {data.get('provider') or 'AI'} API, {sizes}, {span}"
+
+
 def _summary(kind: str, data: dict) -> str:
+    if kind in AI_KINDS:
+        return _ai_summary(kind, data)
     if kind == "power":
         proc = data.get("process") or "a process"
         if data.get("phase") == "ended":
@@ -915,7 +943,8 @@ def create_app(index: Index, store: BundleStore, signer: Optional[ProbeSigner] =
         ident = index.resolve_identity(who.tenant, data.get("user_ref", ""), data.get("group_refs", ""))
         publish({"incident_id": ev["id"], "endpoint": who.endpoint, "type": ev["type"], "kind": kind,
                  "category": detection_category(kind, data), "time": ev.get("time", ""),
-                 "process": data.get("process") or ("" if data.get("scope") == "system" else "watched app"),
+                 "process": data.get("process") or data.get("workload")
+                 or ("" if data.get("scope") == "system" else "watched app"),
                  "scope": "system" if kind == "power" else (data.get("scope") or "target"),
                  "summary": detection_summary(kind, data), **ident})
 

@@ -490,3 +490,62 @@ TEST(PiiFilterTargetName, StampsTheWatchedApp) {
   ASSERT_EQ(unnamed.sanitize(*hang, env), SRESULT::Ok);
   EXPECT_EQ(env->data_json.find("DemoApp"), std::string::npos);
 }
+
+/// FR-24: AI workload events carry the workload owner's identity (never the target owner's); private names are
+/// keyed hashes unless opted in, catalog products and system tools stay readable; the never-sent fields stay home.
+TEST(PiiFilterAi, PrivateNamesAndOwner) {
+  Rig rig;
+  PiiFilter f(rig.bus, rig.factory, Redactor("salt"), stamping(std::make_shared<TwoUsers>()));
+  ASSERT_EQ(f.observe(*lifecycle(rig.factory, "launch", 42)), SRESULT::Ok);  // DemoApp runs as jsmith
+  IdentityStamping s = stamping(nullptr);
+  std::string mallory, jsmith;
+  ASSERT_EQ(user_ref(s.key, "mallory", mallory), SRESULT::Ok);
+  ASSERT_EQ(user_ref(s.key, "jsmith", jsmith), SRESULT::Ok);
+
+  std::shared_ptr<AiToolUsed> tool;
+  ASSERT_EQ(rig.factory.make<AiToolUsed>(tool), SRESULT::Ok);
+  tool->workload_id = "ai-77-1000";
+  tool->workload = "Claude Code";
+  tool->tool = "node:payroll-sync";
+  tool->tool_kind = "interpreter";
+  tool->parent = "zsh";
+  tool->pid = 78;
+  tool->owner_pid = 77;  // mallory's agent
+  tool->source = "eslogger";
+  tool->private_names = {"payroll-sync"};
+  ASSERT_EQ(f.observe(*tool), SRESULT::Ok);
+  std::shared_ptr<CloudEventSanitized> env;
+  ASSERT_EQ(f.sanitize(*tool, env), SRESULT::Ok);
+  EXPECT_EQ(env->type, "com.ieso.AiToolUsed");
+  EXPECT_EQ(env->data_json.find("payroll-sync"), std::string::npos) << env->data_json;
+  EXPECT_NE(env->data_json.find("\"tool\":\"node:proc-"), std::string::npos) << env->data_json;
+  EXPECT_NE(env->data_json.find("\"workload\":\"Claude Code\""), std::string::npos);
+  EXPECT_NE(env->data_json.find("\"parent\":\"zsh\""), std::string::npos);
+  EXPECT_NE(env->data_json.find("\"workload_id\":\"ai-77-1000\""), std::string::npos);
+  EXPECT_NE(env->data_json.find(mallory), std::string::npos);  // the workload's owner
+  EXPECT_EQ(env->data_json.find(jsmith), std::string::npos);   // not the target app's
+  EXPECT_EQ(env->data_json.find("owner_pid"), std::string::npos);
+  EXPECT_EQ(env->data_json.find("private_names"), std::string::npos);
+  EXPECT_EQ(env->data_json.find("\"process\""), std::string::npos);  // system scope: not named as the target
+
+  IdentityStamping plain = stamping(nullptr);
+  plain.plain_process_names = true;
+  PiiFilter optin(rig.bus, rig.factory, Redactor("salt"), plain);
+  ASSERT_EQ(optin.sanitize(*tool, env), SRESULT::Ok);
+  EXPECT_NE(env->data_json.find("\"tool\":\"node:payroll-sync\""), std::string::npos);
+
+  std::shared_ptr<AiInferenceObserved> inf;
+  ASSERT_EQ(rig.factory.make<AiInferenceObserved>(inf), SRESULT::Ok);
+  inf->workload = "HealthDiary";
+  inf->process = "HealthDiary";
+  inf->mode = "remote_api";
+  inf->provider = "anthropic";
+  inf->bytes_out = 1200;
+  inf->owner_pid = 0;  // unknown owner: no identity at all, never the target owner's
+  inf->private_names = {"HealthDiary"};
+  ASSERT_EQ(f.observe(*inf), SRESULT::Ok);
+  ASSERT_EQ(f.sanitize(*inf, env), SRESULT::Ok);
+  EXPECT_EQ(env->data_json.find("HealthDiary"), std::string::npos) << env->data_json;
+  EXPECT_EQ(env->data_json.find("user_ref"), std::string::npos);
+  EXPECT_NE(env->data_json.find("\"provider\":\"anthropic\""), std::string::npos);
+}

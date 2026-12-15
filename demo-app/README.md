@@ -12,6 +12,9 @@ The window, top to bottom:
 - **Data Protection:** *Choose file…* writes the watch policy, `~/Library/Application Support/ieso/file-watch.json`,
   which stands in for a policy from the admin. The status then reads *Protected*. Five buttons touch the file: read,
   append, chmod, rename and restore, delete and restore. Any other process touching it is detected too (FR-19).
+- **AI Assistant:** *Start AI workload* runs the whole story (*Ask AI*, then *Use tools* 20 s later). *Ask AI (30 s)* makes 10 calls to `api.anthropic.com` without an API key (refused, no prompt or
+  account data), so the sensor classifies the app as an AI workload; *Use tools* then runs `git`, `ls` and `curl`,
+  each a new tool of that workload (FR-24).
 
 ```sh
 demo-app/build.sh                                         # -> build/demo-app/DemoApp.app (bundle id com.ieso.demoapp)
@@ -30,6 +33,7 @@ open -n build/demo-app/DemoApp.app --args --watch-file ~/Documents/ieso-watched.
 | `permission` | reads a privacy-protected file, shows "Permission denied" | `UserVisibleErrorObserved` with the home path redacted |
 | `turn-left`, `turn-right` | logs the robot action | `LogRecordObserved` → `BehaviorObserved` |
 | `power` (*Burn CPU*) | spins one core at 100 % for 90 s | `PowerAnomalyDetected` started (~60 s), then ended (all-process mode) |
+| `ai` | *Ask AI*, then *Use tools* 20 s later | `AiWorkloadStarted` (`api:anthropic`), `AiInferenceObserved` (`remote_api`), `AiToolUsed` (`--ai-workloads`) |
 
 The app logs through `os.Logger(subsystem: "com.ieso.demoapp")`. Its `debug` heartbeat shows up only when the
 sensor escalates the subsystem's log level (needs root).

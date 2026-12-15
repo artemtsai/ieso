@@ -25,6 +25,9 @@
  *  | PowerAnomalyDetected           | Incident | NeverDrop  | yes    |
  *  | FileAccessObserved             | Incident | NeverDrop  | yes    |
  *  | BehaviorObserved               | Incident | NeverDrop  | yes    |
+ *  | AiWorkloadStarted              | Incident | NeverDrop  | yes    |
+ *  | AiToolUsed                     | Incident | NeverDrop  | yes    |
+ *  | AiInferenceObserved            | Incident | NeverDrop  | yes    |
  *  | DiagnosticEscalationRequested  | Control  | NeverDrop  | no     |
  *  | IncidentBundleReady            | Incident | NeverDrop  | yes    |
  *  | ProbeRequested                 | Control  | NeverDrop  | no     |
@@ -378,6 +381,77 @@ struct BehaviorObserved final : Event {
   SRESULT fields(Fields& out) const override;
 };
 
+// ---------------- AI workloads (FR-24) ----------------
+
+/**
+ * @brief A process was classified as AI (FR-24): it and the processes it starts form one AI workload.
+ * @note Judged by the AI Workload actor from outside the process (name, bundle, code signature, loaded ML libraries,
+ *       GPU use, connections to AI API hosts). A detection, not investigated. System scope: names are pseudonymized
+ *       unless the tenant opted in (`--process-names plain`); argv and prompts are never read into an event.
+ */
+struct AiWorkloadStarted final : Event {
+  IESO_EVENT_TRAITS(AiWorkloadStarted, Incident, NeverDrop, true)
+  std::string workload_id;   ///< Sensor id of the workload ("ai-<root pid>-<start ms>").
+  std::string process;       ///< Root process name.
+  std::int64_t pid = 0;      ///< Root pid.
+  std::int64_t owner_pid = 0;  ///< Workload root (the PII filter stamps its owner's user_ref; never sent).
+  std::vector<std::string> private_names;  ///< Names to pseudonymize (not catalog products or system tools).
+  std::string category;      ///< "agent", "app", "runtime", "mcp_server" or "api_client".
+  std::string product;       ///< Catalog product name ("Claude Code", "Ollama"), or the process name.
+  std::string reasons;       ///< Comma-separated evidence tags ("signing:com.anthropic.claude", "lib:mlx").
+  std::string signing_id;    ///< Code-signing identifier, "" when unsigned or unknown.
+  std::string scope = "system";  ///< Always "system": not about the watched app.
+  /// @copydoc Event::fields
+  SRESULT fields(Fields& out) const override;
+};
+
+/**
+ * @brief A process of an AI workload started a program the workload had not used before (FR-24): a tool.
+ * @note Tools come from exec events (eslogger) or, without them, from polling the workload's process tree. Only the
+ *       tool's name is kept: an executable basename, or an MCP server's package name. Never its arguments.
+ */
+struct AiToolUsed final : Event {
+  IESO_EVENT_TRAITS(AiToolUsed, Incident, NeverDrop, true)
+  std::string workload_id;   ///< Workload it belongs to.
+  std::string workload;      ///< Workload product name.
+  std::string tool;          ///< Tool name ("git", "mcp:server-github").
+  std::string tool_kind;     ///< "shell", "cli", "mcp_server", "interpreter" or "app".
+  std::string parent;        ///< Name of the process that started it.
+  std::int64_t pid = 0;      ///< Tool pid.
+  std::int64_t owner_pid = 0;  ///< Workload root (identity stamping only; never sent).
+  std::vector<std::string> private_names;  ///< Names to pseudonymize (not catalog products or system tools).
+  std::string source;        ///< "eslogger" or "poll".
+  std::string scope = "system";  ///< Always "system".
+  /// @copydoc Event::fields
+  SRESULT fields(Fields& out) const override;
+};
+
+/**
+ * @brief An AI workload ran an inference (FR-24): one coalesced burst of model traffic or on-device compute.
+ * @note Modes: "remote_api" (traffic to a known AI API host), "local_gpu" (a GPU burst in a process with ML
+ *       libraries), "local_runtime" (requests to a local model server such as Ollama). Reported when the burst ends,
+ *       or every minute while it lasts. Sizes and times only, never content.
+ */
+struct AiInferenceObserved final : Event {
+  IESO_EVENT_TRAITS(AiInferenceObserved, Incident, NeverDrop, true)
+  std::string workload_id;   ///< Workload it belongs to.
+  std::string workload;      ///< Workload product name.
+  std::string process;       ///< Process that ran it.
+  std::int64_t pid = 0;      ///< Its pid.
+  std::int64_t owner_pid = 0;  ///< Workload root (identity stamping only; never sent).
+  std::vector<std::string> private_names;  ///< Names to pseudonymize (not catalog products or system tools).
+  std::string mode;          ///< "remote_api", "local_gpu" or "local_runtime".
+  std::string provider;      ///< AI API provider ("anthropic") or local runtime ("ollama"); "" for local_gpu.
+  std::int64_t duration_ms = 0;     ///< Burst length.
+  std::int64_t bytes_out = 0;       ///< Bytes sent during the burst (remote and runtime modes).
+  std::int64_t bytes_in = 0;        ///< Bytes received.
+  std::int64_t gpu_peak_centi = 0;  ///< Peak GPU use, hundredths of a percent (local_gpu).
+  std::int64_t coalesced = 1;       ///< Observations folded into this event.
+  std::string scope = "system";     ///< Always "system".
+  /// @copydoc Event::fields
+  SRESULT fields(Fields& out) const override;
+};
+
 // ---------------- Diagnostics ----------------
 
 /// @brief Raise the app's log verbosity for a while (FR-11).
@@ -530,7 +604,7 @@ class CloudEventSanitized final : public Event {
 using AllEvents =
     TypeList<DeviceBootstrapped, CertificateAssigned, ConfigRefreshTriggered, ConfigurationUpdated, TargetLifecycle,
              TelemetrySnapshotCaptured, ResourceSampled, ResponsivenessProbed, LogRecordObserved, UserVisibleErrorObserved, ProcessHangDetected,
-             ProcessCrashDetected, ResourceAnomalyDetected, PowerAnomalyDetected, ProcessGraphSnapshot, FileAccessObserved, BehaviorObserved, DiagnosticEscalationRequested, IncidentBundleReady,
+             ProcessCrashDetected, ResourceAnomalyDetected, PowerAnomalyDetected, ProcessGraphSnapshot, FileAccessObserved, BehaviorObserved, AiWorkloadStarted, AiToolUsed, AiInferenceObserved, DiagnosticEscalationRequested, IncidentBundleReady,
              ProbeRequested, ProbeResultReady, SpooledEvent, SpoolStorageUpdated, NetworkStatusChanged,
              TelemetryDelivered>;
 

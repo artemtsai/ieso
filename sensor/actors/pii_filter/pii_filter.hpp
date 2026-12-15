@@ -123,6 +123,20 @@ class PiiFilter final : public Actor {
   SRESULT refs_for(std::int64_t pid, std::string& user, std::string& groups, std::vector<std::string>& names);
 
   /**
+   * @brief Whether @p ev carries its own identity (an accessor's or an AI workload owner's), not the target owner's.
+   * @param[in] ev Event. @param[out] out True for FileAccessObserved and the AI workload events.
+   * @return SRESULT::Ok.
+   */
+  static SRESULT own_identity(const Event& ev, bool& out);
+
+  /**
+   * @brief Pseudonymizes each of @p names wherever it appears in a string field (FR-24 private names).
+   * @param[in] names Names (at most 16 used). @param[in,out] fields Fields.
+   * @return SRESULT::Ok or the HMAC failure.
+   */
+  SRESULT hide_names(const std::vector<std::string>& names, Fields& fields) const;
+
+  /**
    * @brief Keyed pseudonym of a process name: "proc-<12 hex>", or "unmanaged process" without a key.
    * @param[in] name Process name. @param[out] out Pseudonym.
    * @return SRESULT::Ok.

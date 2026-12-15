@@ -271,6 +271,19 @@
         "tagKeys": ""
       },
       {
+        "name": "AI",
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "enable": true,
+        "iconColor": "#2EC4B6",
+        "expr": "{service_name=\"ieso-detections\", service_instance_id=~\"$endpoint\"} | event_type=\"com.ieso.Detection\" | category=\"ai\" | json",
+        "titleFormat": "AI",
+        "textFormat": "{{summary}}",
+        "tagKeys": ""
+      },
+      {
         "name": "Bundle uploaded",
         "datasource": {
           "type": "loki",
@@ -502,6 +515,11 @@
                         "color": "#FF4FA3",
                         "text": "Power",
                         "index": 8
+                      },
+                      "ai": {
+                        "color": "#2EC4B6",
+                        "text": "AI",
+                        "index": 9
                       }
                     }
                   }
@@ -1714,19 +1732,29 @@
         "edges": {}
       },
       "fieldConfig": {
-        "defaults": {
-          "links": [
-            {
-              "title": "Focus the graph on ${__data.fields.detail__name}",
-              "url": "/d/ieso-asset-graph/ieso-asset-graph?orgId=1&${endpoint:queryparam}&var-process=${__data.fields.detail__name}&${__url_time_range}"
-            },
-            {
-              "title": "${__data.fields.link_detection_title}",
-              "url": "/d/ieso-endpoint/ieso-endpoint?orgId=1&${endpoint:queryparam}&var-detection=${__data.fields.link_detection}&from=${__data.fields.link_det_from}&to=${__data.fields.link_det_to}&viewPanel=panel-21"
-            }
-          ]
-        },
+        "defaults": {},
         "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "id"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Focus the graph on ${__data.fields.detail__name}",
+                    "url": "/d/ieso-asset-graph/ieso-asset-graph?orgId=1&${endpoint:queryparam}&var-process=${__data.fields.detail__name}&${__url_time_range}"
+                  },
+                  {
+                    "title": "${__data.fields.link_detection_title}",
+                    "url": "/d/ieso-endpoint/ieso-endpoint?orgId=1&${endpoint:queryparam}&var-detection=${__data.fields.link_detection}&from=${__data.fields.link_det_from}&to=${__data.fields.link_det_to}&viewPanel=panel-21"
+                  }
+                ]
+              }
+            ]
+          },
           {
             "matcher": {
               "id": "byName",
@@ -1907,7 +1935,7 @@
             "uid": "loki"
           },
           "queryType": "range",
-          "expr": "{service_name=\"ieso-detections\", service_instance_id=~\"$endpoint\"} | event_type=\"com.ieso.Detection\" | json | incident_id=\"${incident}\" | line_format \"Detection \u00b7 {{ if eq .category \\\"file\\\" }}Data Protection{{ else if eq .category \\\"behavior\\\" }}Behavior{{ else if eq .category \\\"power\\\" }}Power{{ else }}{{.category}}{{ end }} \u00b7 {{.summary}}\\nWho: {{.user}}{{ if .full_name }} ({{.full_name}}{{ if .department }}, {{.department}}{{ end }}){{ end }}{{ if .groups }} \u00b7 groups: {{.groups}}{{ end }} \u00b7 {{.time}}\\n{{ if or (eq .category \\\"file\\\") (eq .category \\\"behavior\\\") (eq .category \\\"power\\\") (eq .scope \\\"system\\\") }}Not investigated: observations and other processes are detected, not investigated.{{ else }}Investigation: the report appears here when it is stored (pending, capped, or not run if it never does).{{ end }}\""
+          "expr": "{service_name=\"ieso-detections\", service_instance_id=~\"$endpoint\"} | event_type=\"com.ieso.Detection\" | json | incident_id=\"${incident}\" | line_format \"Detection \u00b7 {{ if eq .category \\\"file\\\" }}Data Protection{{ else if eq .category \\\"behavior\\\" }}Behavior{{ else if eq .category \\\"power\\\" }}Power{{ else if eq .category \\\"ai\\\" }}AI{{ else }}{{.category}}{{ end }} \u00b7 {{.summary}}\\nWho: {{.user}}{{ if .full_name }} ({{.full_name}}{{ if .department }}, {{.department}}{{ end }}){{ end }}{{ if .groups }} \u00b7 groups: {{.groups}}{{ end }} \u00b7 {{.time}}\\n{{ if or (eq .category \\\"file\\\") (eq .category \\\"behavior\\\") (eq .category \\\"power\\\") (eq .category \\\"ai\\\") (eq .scope \\\"system\\\") }}Not investigated: observations and other processes are detected, not investigated.{{ else }}Investigation: the report appears here when it is stored (pending, capped, or not run if it never does).{{ end }}\""
         }
       ],
       "options": {

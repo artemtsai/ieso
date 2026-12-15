@@ -5,6 +5,7 @@
 #   scripts/demo_fault.sh file [PATH]   # FR-19: watch PATH (default ~/Documents/ieso-watched.txt), then touch it
 #   scripts/demo_fault.sh turn-left | turn-right   # FR-20: a robot action, seen in the app's log
 #   scripts/demo_fault.sh power   # all-process mode: burn a CPU core for 90 s -> a Power incident (~60 s)
+#   scripts/demo_fault.sh ai      # FR-24: DemoApp's assistant calls an AI API, then runs tools (--ai-workloads)
 #
 # Needs a running sensor and backend (/run-demo). The script never starts or stops them.
 # 1. Launches DemoApp with the fault switch (any running DemoApp is closed first).
@@ -25,7 +26,7 @@ WAIT_REPORT=1
 [ "${2:-}" = "--no-report" ] && WAIT_REPORT=0
 
 usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
-case "$FAULT" in crash|hang|leak|network|permission|file|turn-left|turn-right|power) ;; *) usage ;; esac
+case "$FAULT" in crash|hang|leak|network|permission|file|turn-left|turn-right|power|ai) ;; *) usage ;; esac
 
 pgrep -f "ieso-sensor --target DemoApp" >/dev/null || { echo "No sensor is running. Start the demo first (/run-demo)."; exit 2; }
 [ -f "$CERTS/endpoint.p12" ] || { echo "No endpoint certificate in $CERTS (run backend/certs/gen_certs.sh ep-demo)."; exit 2; }
@@ -46,6 +47,36 @@ if [ "$FAULT" = power ]; then
   while [ $SECONDS -lt $END ]; do NEW="$(ids | grep -v -F -f "$KNOWN" | head -1)"; [ -n "$NEW" ] && break; sleep 3; done
   [ -n "$NEW" ] || { echo "No power incident within 120 s (is the sensor running with --system-wide?)."; exit 1; }
   echo "Detected: power incident $NEW (it ends with a 'back to normal' detection when the burn stops)"
+  echo "Grafana: http://localhost:3000/d/ieso-endpoint/ieso-endpoint-timeline?orgId=1&from=now-15m&to=now&var-endpoint=$EP"
+  exit 0
+fi
+
+# ---- FR-24: AI workload. Detections only (not investigated), so no report wait.
+if [ "$FAULT" = ai ]; then
+  ai_lines() {  # "kind id summary" for DemoApp's AI detections
+    for k in ai_workload ai_tool ai_inference; do
+      cp_api "/v1/incidents?endpoint=$EP&kind=$k&limit=200" | python3 -c '
+import json, sys
+for i in json.load(sys.stdin):
+    d = i.get("data") or {}
+    if "DemoApp" in (d.get("process", ""), d.get("workload", ""), d.get("product", "")):  # the demo sends plain names
+        what = d.get("tool") or d.get("mode") or d.get("reasons") or ""
+        print(i["kind"], i["id"], what)'
+    done
+  }
+  KNOWN="$(mktemp -t ieso-fault)"; trap 'rm -f "$KNOWN"' EXIT
+  ai_lines >"$KNOWN"
+  pkill -x DemoApp 2>/dev/null; sleep 1
+  open -n "$APP" --args --fault ai --after 2
+  echo "DemoApp's assistant calls Anthropic's API for 30 s from $(date -v+2S +%T) (no key: refused), then runs git, ls and curl"
+  END=$((SECONDS + 120)); SEEN=""
+  while [ $SECONDS -lt $END ]; do
+    NEW="$(ai_lines | grep -v -F -f "$KNOWN")"
+    if [ -n "$NEW" ]; then echo "$NEW" | while read -r kind id what; do echo "Detected: $kind $id $what"; done; echo "$NEW" >>"$KNOWN"; SEEN="$SEEN $(echo "$NEW" | awk '{print $1}' | tr '\n' ' ')"; fi
+    [[ "$SEEN" == *ai_workload* && "$SEEN" == *ai_tool* && "$SEEN" == *ai_inference* ]] && break
+    sleep 3
+  done
+  case "$SEEN" in *ai_workload*) ;; *) echo "No AI workload detection within 120 s (is the sensor running with --ai-workloads?)."; exit 1 ;; esac
   echo "Grafana: http://localhost:3000/d/ieso-endpoint/ieso-endpoint-timeline?orgId=1&from=now-15m&to=now&var-endpoint=$EP"
   exit 0
 fi

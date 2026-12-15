@@ -22,8 +22,8 @@ so it survives the app's crash.
   - `platform/macos/` OS helpers only: libproc, subprocess, CoreFoundation RAII, diagnostics platform (sample, log config).
   - `actors/`     every actor, one flat folder each (`<name>/<name>.hpp` + `<name>.cpp`, include as "<name>/<name>.hpp"):
                   anomaly, behavior_detector, cloud_client, diagnostics, outbox, pii_filter, spooler (portable); file_watcher,
-                  process_graph, process_watcher, system_monitor, resource_sampler, log_collector, ui_observer (macOS: libproc, kqueue, FSEvents/.ips,
-                  `log stream`, `fs_usage`, AX probe + AXObserver).
+                  ai_workload, process_graph, process_watcher, system_monitor, resource_sampler, log_collector, ui_observer (macOS: libproc,
+                  kqueue, FSEvents/.ips, `log stream`, `fs_usage`, `eslogger`, `nettop`, AX probe + AXObserver).
   - `host/`       ieso-sensor host process: builds the runtime, wires all actors, signal handling, `--selftest`.
   - `tests/`      every sensor test, flat (+ `test_util.hpp`, `fixtures/`): `ieso_tests` (portable core + actors),
                   `ieso_macos_tests` (macOS helpers + actors).
@@ -76,11 +76,17 @@ so it survives the app's crash.
   remote hosts are `r/<addr>` so the redactor hashes the IP inside them. User nodes (`u:<uid>`): people leave only as `user-<24 hex of
   user_ref>` (FR-18), resolved by the control plane; system accounts (uid < 500) stay readable.
   Remote host names (reverse DNS, async + cached) only with the tenant opt-in `--resolve-hosts`.
+- AI workloads (FR-24): `--ai-workloads` classifies AI processes from outside (catalog by signing id/path/name,
+  ML libraries and model files, GPU use, AI API or local model-server connections; `--ai-signatures` overrides)
+  and reports workload started, new tool, inference: detections, `scope: "system"`, never investigated. argv is read
+  on the Mac only to name a tool and never sent; non-catalog names are keyed hashes unless `--process-names plain`.
+  Exec events from `eslogger` (root + Full Disk Access), else 250 ms tree polling. Shared-CDN providers never
+  classify alone. Caps: 30 started / 60 tools / 60 inferences per minute.
 
 ## Skills (`.claude/skills/`)
 - `/build-test` after any change and before reporting done; `/add-actor` for a new sensor actor; `/add-event` for a
   new event type; `/add-probe` for a new remote probe; `macos-collector` (auto) for macOS collector code;
-  `/run-demo` and `/stop-demo` (user-invoked) to start and stop the live demo; `/cause-crash|hang|leak|network|permission|file|behavior|power`
+  `/run-demo` and `/stop-demo` (user-invoked) to start and stop the live demo; `/cause-crash|hang|leak|network|permission|file|behavior|power|ai`
   (user-invoked) to break DemoApp on cue (`scripts/demo_fault.sh`). Keep them in sync when commands or rules change.
 
 ## C++ coding rules (mandatory)

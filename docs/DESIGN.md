@@ -43,7 +43,7 @@ We propose an out-of-process macOS sensor plus a cloud investigator that diagnos
 | --- | --- | --- |
 | User (no root) | NSWorkspace events, libproc stats, user crash reports, most `log show`, `launchctl gui/`, app prefs and logs, AX probe | LaunchAgent |
 | Root | `log collect`/`log config`, spindump, `fs_usage`, `profiles`, system crash reports | LaunchDaemon via MDM |
-| Full Disk Access + entitlements | Endpoint Security (`eslogger` or ES client), TCC.db | MDM PPPC profile grants FDA and Accessibility silently; system extension pre-approved by MDM |
+| Full Disk Access + entitlements | Endpoint Security (`eslogger` or ES client: every exec, for AI tools in FR-24), TCC.db | MDM PPPC profile grants FDA and Accessibility silently; system extension pre-approved by MDM |
 
 **The demo sensor runs as root by default** (`scripts/demo_up.sh`, with sudo; `--no-root` opts out), as the production LaunchDaemon would. Root enables watched-file reads with the exact process (FR-19) and real log-level escalation. Under sudo, the sensor watches the invoking user's crash reports and scrubs that user's name too.
 
@@ -115,6 +115,7 @@ FR-1 to FR-10 keep the original intent, with mechanisms made concrete. FR-11 to 
 | FR-21 | All-process crashes | Every process's crash (report or crash-signal exit) and per-process crash loops are detections naming the process, without touching the target's evidence (§9.10). | Diagnosis loop (new) |
 | FR-22 | Power consumption | Any process above 10 % CPU (one core) sustained over 60 s is a Power incident with energy and wakeups, battery-aware and allowlisted; it ends with a "back to normal" detection (§9.10). | Diagnosis loop (new) |
 | FR-23 | Asset graph | Every process and its interactions (parent, Unix sockets, pipes, loopback TCP, network, shared files) as a graph per endpoint, a snapshot per minute kept 24 h, shown in Grafana's Node Graph with incidents overlaid (§9.11). | Diagnosis loop (new) |
+| FR-24 | AI workloads | Recognise AI workloads from outside their processes (agents, assistant apps, local model runtimes, apps calling AI APIs, MCP servers, ML libraries with typical GPU use) and report when one starts, runs an inference (remote API, local GPU, local model server) or uses a new tool (§9.12). Detections, not investigated. | Detection (new) |
 
 ## 6. Non-functional requirements
 
@@ -155,6 +156,9 @@ Every event carries `id` (UUIDv7), `endpoint_id`, `ts`, `class` and `egress` fla
 | `PowerAnomalyDetected` | Anomaly | Incident / never drop | Yes | Phase (started/ended), process, pid, CPU avg/peak, window, energy mW, wakeups/s, on battery, threshold, duration |
 | `ProcessGraphSnapshot` | Telemetry | Routine / drop oldest | Yes | Graph JSON (nodes, edges, truncated), counts |
 | `BehaviorObserved` | Anomaly | Incident / never drop | Yes | Action (`[a-z_]{1,32}`), subsystem, category, pid |
+| `AiWorkloadStarted` | Anomaly | Incident / never drop | Yes | Workload id, process, pid, category, product, evidence tags, signing id, scope `system` |
+| `AiToolUsed` | Anomaly | Incident / never drop | Yes | Workload id and product, tool name (no arguments), tool kind, parent, pid, source (`eslogger`/`poll`), scope `system` |
+| `AiInferenceObserved` | Anomaly | Incident / never drop | Yes | Workload id and product, process, pid, mode (`remote_api`/`local_gpu`/`local_runtime`), provider, duration, bytes out/in, GPU peak, coalesced, scope `system` |
 | `DiagnosticEscalationRequested` | Diagnostics | Control / never drop | No | Reason, verbosity level, duration |
 | `IncidentBundleReady` | Diagnostics | Incident / never drop | Yes | Bundle hash, frozen rings, deep capture, baseline diff |
 | `ProbeRequested` | Investigation | Control / never drop | No | Probe ID, signed request, budget |
@@ -185,6 +189,7 @@ Fifteen actors, each with one job. Collectors only observe, the Anomaly actor on
 | Anomaly Detection | Judge hangs, crash loops and resource anomalies against thresholds and baseline | snapshots, lifecycle, logs, UI events | `ProcessHangDetected`, `ResourceAnomalyDetected`, `DiagnosticEscalationRequested` |
 | Behavior Detector | Judge the app's behavior log lines (category `behavior`, `robot action: <name>`); cap per minute | `LogRecordObserved` | `BehaviorObserved` |
 | System Monitor | All-process mode: crash reports and crash-signal exits for every process; a 5 s sweep of every process feeding the power and memory-growth rules | crash reports, kqueue exits, libproc, `proc_pid_rusage`, IOKit power source | `ProcessCrashDetected` / `ResourceAnomalyDetected` (scope `system`), `PowerAnomalyDetected` |
+| AI Workload | Classify processes as AI (catalog, code signature, ML libraries and model files, GPU use, AI API and local model-server connections); track each workload's process tree, its first use of each tool and its inference bursts; cap per minute | `eslogger` exec events, libproc, `nettop -m tcp`, IORegistry GPU time, getaddrinfo | `AiWorkloadStarted`, `AiToolUsed`, `AiInferenceObserved` |
 | Process Graph | Every 60 s: read each process's parent, sockets, pipes and files (libproc), match peers into an interaction graph | libproc | `ProcessGraphSnapshot` |
 | Diagnostics | Freeze rings, raise log verbosity, take budgeted deep captures, compute baseline diff, run allowlisted probes | anomaly events, `ProbeRequested` | `IncidentBundleReady`, `ProbeResultReady` |
 | PII Filter | Redact egress-eligible events and wrap them in CloudEvents | egress-eligible types only | `CloudEventSanitized` |
@@ -404,6 +409,47 @@ portable builder (`ieso/core/process_graph.hpp`) turns that into a graph.
   graph shows the domain inside the node.
 - **Limits.** XPC and Mach messages, macOS's main IPC, aren't visible from outside without Endpoint Security.
   Without root, only the user's own processes' descriptors are read. UDP isn't graphed.
+
+### 9.12 AI workloads: what runs AI on the endpoint (FR-24)
+
+`--ai-workloads` (on in the demo) adds the **AI Workload** actor. It answers three questions from outside the
+processes: which processes are AI, which tools they use, and when they run an inference. The judgment is portable
+(`ieso/core/ai_workload.hpp`: catalog, classifier, tool names, tracker); the macOS side only collects facts.
+
+- **Classification**, strongest evidence first:
+  1. **catalog products** by code-signing or bundle id, then executable path, name, or an interpreter's arguments
+     (Claude Code, Codex, Copilot, Cursor, Gemini CLI, Claude and ChatGPT apps, Ollama, LM Studio, llama.cpp, MLX,
+     vLLM…). `--ai-signatures FILE` overrides the catalog, list by list;
+  2. **MCP servers** from their package argument (`@modelcontextprotocol/server-github` → `mcp:server-github`);
+  3. **on-device ML**: mapped images read with a region walk, for GPU users and interpreters only (16 a sweep):
+     third-party ML libraries (`libtorch`, `libmlx`, `ggml`, ONNX Runtime) and mapped model weights (`.gguf`,
+     `.safetensors`). System frameworks sit in the dyld shared cache, invisible to the walk, and many Apple daemons
+     map a Core ML model, so a `.mlmodelc` counts only with sustained GPU use (≥ 20 % for 3 s);
+  4. **serving a local model** on a well-known port (Ollama 11434, LM Studio 1234; not llama.cpp's 8080 or vLLM's
+     8000, which every dev web server uses: a tenant adds those with `--ai-signatures`);
+  5. **calling an AI API** (any app): a TCP connection to an address of a provider's API hosts, resolved forward
+     every 5 min. Google, AWS, CloudFront and GitHub addresses also carry ordinary traffic, so those providers
+     count inference for known AI processes but never classify one alone.
+- **Workloads and tools.** A workload is a classified root plus its descendants. Each program a member starts is a
+  tool the first time the workload uses it (`git`, `zsh`, `node:build`, `mcp:server-github`), named without its
+  arguments; an app's own helpers (inside its bundle) are not tools. Exec events come from Apple's `eslogger`
+  (Endpoint Security as a CLI; root plus Full Disk Access for the app that started the sensor), so even 10 ms
+  tools are seen. Without it the actor polls the workloads' process trees every 250 ms.
+- **Inference.** One `nettop -m tcp` run lists every TCP connection with its bytes (10 s while a workload exists,
+  30 s otherwise): traffic over 600 B per interval to an AI API is a `remote_api` inference, to a local runtime's
+  port a `local_runtime` one. GPU time from the IORegistry (every 2 s while a workload exists) gives `local_gpu`
+  for runtimes and processes with ML libraries. Observations coalesce into bursts, reported when idle for 12 s, or
+  every minute while one lasts.
+- **Privacy.** argv is read on the Mac only, to name a script or package, and never enters an event; prompts and
+  content are never read. Names that aren't catalog products or system binaries are keyed hashes unless the tenant
+  opts in (`--process-names plain`). The PII filter stamps the workload owner's `user_ref` (FR-18), not the
+  target's.
+- **Cost and caps.** Idle: a 5 s sweep (new pids only; code signatures cached per path) and nettop every 30 s
+  (~0.1 s CPU). Active: tree polling, GPU every 2 s, nettop every 10 s. At most 30 started, 60 tools and 60
+  inferences per minute. Not investigated: `scope: "system"` keeps them out of the investigator and the LLM.
+- **Limits.** Without TLS SNI (a Network Extension) an API is recognised by address, so a CDN-fronted host can be
+  missed or, rarely, matched by a neighbour; short-lived connections between nettop passes are missed. Inference
+  inside a browser tab is the browser's traffic. Polling misses tools shorter than ~250 ms.
 
 ## 10. Remote investigation and the AI investigator
 

@@ -8,6 +8,8 @@ add_library(ieso_macos STATIC
   src/proc_info.cpp
   src/reverse_dns.cpp
   src/gpu_power.cpp
+  src/proc_inspect.cpp
+  src/ai_sources.cpp
   src/subprocess.cpp)
 target_include_directories(ieso_macos PUBLIC include)
 find_package(CURL REQUIRED)

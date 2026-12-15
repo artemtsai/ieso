@@ -209,7 +209,8 @@ minutes. It then does the following:
   three groups below it:
   - **Behavior:** *Turn Left* and *Turn Right*;
   - **Cyber Security:** the five faults;
-  - **Data Protection:** choose a file to protect, plus buttons that touch it.
+  - **Data Protection:** choose a file to protect, plus buttons that touch it;
+  - **AI Assistant:** an in-app assistant that calls an AI API and runs tools.
 
 It ends by printing the Grafana link. The script is safe to run again.
 
@@ -227,6 +228,7 @@ investigator's report and prints it with Grafana links:
 | `scripts/demo_fault.sh file [PATH]` | Protects PATH (default `~/Documents/ieso-watched.txt`), then `cat`, a shell write and `chmod` touch it | green | none: file accesses are detections, not failures |
 | `scripts/demo_fault.sh power` | The app burns one CPU core for 90 s (the *Burn CPU* button) | pink | none: a Power incident after ~60 s, then "back to normal" |
 | `scripts/demo_fault.sh turn-left` / `turn-right` | The robot turns; the app logs the action | blue | none: behaviors are detections, not failures |
+| `scripts/demo_fault.sh ai` | The app's assistant calls Anthropic's API (no key) for 30 s, then runs `git`, `ls` and `curl` | teal | none: AI workload, inference and tool detections |
 
 Other ways to break it:
 - **The Robot window** that `demo_up.sh` opens has a button for each fault in *Cyber Security*. It's launched with
@@ -236,9 +238,11 @@ Other ways to break it:
   *Append a line*, *Change permissions*, *Rename and restore* and *Delete and restore* each touch it. So does any
   other app, editor or `cat` in Terminal.
 - **Behavior:** *Turn Left* and *Turn Right* each produce a blue behavior detection.
+- **AI Assistant:** *Start AI workload* (or *Ask AI (30 s)*, then *Use tools*). Real agents on the Mac (Claude Code, Codex, Copilot) are
+  detected the same way, with every tool they run.
 - **Launch arguments:** `open -n build/demo-app/DemoApp.app --args --fault <crash|hang|leak|permission> --after 4`.
 - **Claude Code:** `/cause-crash`, `/cause-hang`, `/cause-leak`, `/cause-network`, `/cause-permission`, `/cause-file`,
-  `/cause-behavior` and `/cause-power`.
+  `/cause-behavior`, `/cause-power` and `/cause-ai`.
 
 Crashing many times in a day makes macOS stop writing crash reports. The sensor still catches the crash from its
 exit signal and reports `DemoApp SIGSEGV (no crash report)`; with no stack to go on, the investigator answers
@@ -256,7 +260,7 @@ login is needed.
 | --- | --- | --- |
 | 1 | **endpoint** picker | Choose `ep-demo`, this Mac. The simulated fleet has no live metrics. |
 | 2 | **Incident (evidence filter)** | Filled in by a click in a table (8, 9, or a Detections row). Clear it to see every report's evidence again. |
-| 3 | **Marker toggles** | Show or hide one kind of incident marker. They double as the color legend: crash red, hang light blue, resource dark orange, network purple, permission yellow, Data Protection (file access) green, Behavior (robot actions) blue, Power pink. |
+| 3 | **Marker toggles** | Show or hide one kind of incident marker. They double as the color legend: crash red, hang light blue, resource dark orange, network purple, permission yellow, Data Protection (file access) green, Behavior (robot actions) blue, Power pink, AI teal. |
 | 4 | **Time range** and refresh | Use "Last 15 minutes" or "Last 30 minutes" while you break the app. The view refreshes every 10 s. |
 | 5 | **Incident markers** | One dashed line per incident on the CPU chart. Hover over a marker to see what happened (crash signature, hang duration or dialog text) and who was affected: account, groups and department. |
 | 6 | **CPU chart** | DemoApp's CPU, with the incident markers. Memory, threads and open files are still collected and stored in Prometheus (the leak detection uses memory); Explore → Prometheus shows them, e.g. `process_memory_rss_bytes{service_instance_id="ep-demo"}`. |
@@ -302,7 +306,7 @@ The **Detections** table (7) lists every detection on the endpoint with the pers
 
 | # | Column | Where it comes from |
 | --- | --- | --- |
-| 1 | **Detection** | crash, hang, resource, network, permission, error, Data Protection, Behavior or Power, colored like the markers |
+| 1 | **Detection** | crash, hang, resource, network, permission, error, Data Protection, Behavior, Power or AI, colored like the markers |
 | | **Process** | which process it's about: `watched app` for the target, else the process name (all-process mode) |
 | 2 | **User** | the macOS account that ran the app, resolved from the ref the Mac sent |
 | 3 | **Full name**, **Corporate user** | the directory record for that account |

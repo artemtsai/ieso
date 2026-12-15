@@ -224,6 +224,43 @@ SRESULT BehaviorObserved::fields(Fields& out) const {
   return add(out, "pid", pid);
 }
 
+SRESULT AiWorkloadStarted::fields(Fields& out) const {
+  HS_RETURN_IF_FAILED(add_verbatim(out, "workload_id", workload_id));
+  HS_RETURN_IF_FAILED(add(out, "process", process, true));
+  HS_RETURN_IF_FAILED(add(out, "pid", pid));
+  HS_RETURN_IF_FAILED(add(out, "category", category));
+  HS_RETURN_IF_FAILED(add(out, "product", product, true));
+  HS_RETURN_IF_FAILED(add(out, "reasons", reasons, true));
+  HS_RETURN_IF_FAILED(add(out, "signing_id", signing_id));
+  return add(out, "scope", scope);  // uid stays on the Mac: the PII filter stamps user_ref from it
+}
+
+SRESULT AiToolUsed::fields(Fields& out) const {
+  HS_RETURN_IF_FAILED(add_verbatim(out, "workload_id", workload_id));
+  HS_RETURN_IF_FAILED(add(out, "workload", workload, true));
+  HS_RETURN_IF_FAILED(add(out, "tool", tool, true));
+  HS_RETURN_IF_FAILED(add(out, "tool_kind", tool_kind));
+  HS_RETURN_IF_FAILED(add(out, "parent", parent, true));
+  HS_RETURN_IF_FAILED(add(out, "pid", pid));
+  HS_RETURN_IF_FAILED(add(out, "source", source));
+  return add(out, "scope", scope);
+}
+
+SRESULT AiInferenceObserved::fields(Fields& out) const {
+  HS_RETURN_IF_FAILED(add_verbatim(out, "workload_id", workload_id));
+  HS_RETURN_IF_FAILED(add(out, "workload", workload, true));
+  HS_RETURN_IF_FAILED(add(out, "process", process, true));
+  HS_RETURN_IF_FAILED(add(out, "pid", pid));
+  HS_RETURN_IF_FAILED(add(out, "mode", mode));
+  HS_RETURN_IF_FAILED(add(out, "provider", provider));
+  HS_RETURN_IF_FAILED(add(out, "duration_ms", duration_ms));
+  HS_RETURN_IF_FAILED(add(out, "bytes_out", bytes_out));
+  HS_RETURN_IF_FAILED(add(out, "bytes_in", bytes_in));
+  HS_RETURN_IF_FAILED(add(out, "gpu_peak_centi", gpu_peak_centi));
+  HS_RETURN_IF_FAILED(add(out, "coalesced", coalesced));
+  return add(out, "scope", scope);
+}
+
 SRESULT DiagnosticEscalationRequested::fields(Fields& out) const {
   HS_RETURN_IF_FAILED(add(out, "reason", reason));
   HS_RETURN_IF_FAILED(add(out, "subsystem", subsystem));

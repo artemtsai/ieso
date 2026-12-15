@@ -51,10 +51,14 @@ sudo env HOME="$HOME" ./build/debug/sensor/host/ieso-sensor --target DemoApp --d
   --probe-key $C/probe-signing.pub.pem --app-backend https://app-backend:9443/health \
   --demo-proxy http://localhost:8889 --app-backend-direct localhost:9443 --identity-key $C/identity-hmac.key \
   --file-watch-policy "$HOME/Library/Application Support/ieso/file-watch.json" \
-  --system-wide --process-names plain --process-graph --resolve-hosts
+  --system-wide --process-names plain --process-graph --resolve-hosts --ai-workloads
 ```
 `--process-graph` sends an asset-graph snapshot every minute: Grafana's **Ieso - asset graph** dashboard (Node Graph
 of every process and how they interact; red nodes had an incident).
+`--ai-workloads` detects AI workloads (teal *AI* rows; `/cause-ai`): Claude Code, Codex or Copilot running on this
+Mac show up at once with their tools. Every short tool is seen only with eslogger, which needs Full Disk Access for
+the app that ran sudo (Terminal or VS Code: System Settings → Privacy & Security → Full Disk Access); without it the
+log says `eslogger unavailable` and tools come from 250 ms polling.
 `--system-wide` adds crashes and power incidents for **every** process (pink *Power* rows; `/cause-power`).
 `--process-names plain` is the demo's tenant opt-in: without it, other processes appear as `proc-…` hashes.
 Wait for `backend reachable: online`, `collector TLSv1.3 / control plane TLSv1.3` and `identity stamping on`.

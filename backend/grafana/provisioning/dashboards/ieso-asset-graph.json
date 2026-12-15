@@ -940,19 +940,29 @@
         "edges": {}
       },
       "fieldConfig": {
-        "defaults": {
-          "links": [
-            {
-              "title": "Focus the graph on ${__data.fields.detail__name}",
-              "url": "/d/ieso-asset-graph/ieso-asset-graph?orgId=1&${endpoint:queryparam}&var-process=${__data.fields.detail__name}&${__url_time_range}"
-            },
-            {
-              "title": "${__data.fields.link_detection_title}",
-              "url": "/d/ieso-endpoint/ieso-endpoint?orgId=1&${endpoint:queryparam}&var-detection=${__data.fields.link_detection}&from=${__data.fields.link_det_from}&to=${__data.fields.link_det_to}&viewPanel=panel-21"
-            }
-          ]
-        },
+        "defaults": {},
         "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "id"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Focus the graph on ${__data.fields.detail__name}",
+                    "url": "/d/ieso-asset-graph/ieso-asset-graph?orgId=1&${endpoint:queryparam}&var-process=${__data.fields.detail__name}&${__url_time_range}"
+                  },
+                  {
+                    "title": "${__data.fields.link_detection_title}",
+                    "url": "/d/ieso-endpoint/ieso-endpoint?orgId=1&${endpoint:queryparam}&var-detection=${__data.fields.link_detection}&from=${__data.fields.link_det_from}&to=${__data.fields.link_det_to}&viewPanel=panel-21"
+                  }
+                ]
+              }
+            ]
+          },
           {
             "matcher": {
               "id": "byName",

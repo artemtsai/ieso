@@ -45,6 +45,7 @@
 #include "spooler/spooler.hpp"
 #if IESO_HAVE_MACOS
 #include "file_watcher/file_watcher.hpp"
+#include "ai_workload/ai_workload.hpp"
 #include "process_graph/process_graph.hpp"
 #include "system_monitor/system_monitor.hpp"
 #include "log_collector/log_collector.hpp"
@@ -230,6 +231,8 @@ struct Args {
   bool system_wide = false;         ///< All-process mode: crashes, power and memory growth for every process.
   bool process_graph = false;       ///< FR-23: asset-graph snapshots of every process and its interactions.
   bool resolve_hosts = false;       ///< Tenant opt-in: the graph's remote hosts by reverse-DNS name (default: hashed IP).
+  bool ai_workloads = false;        ///< FR-24: detect AI workloads, their tools and inferences.
+  std::string ai_signatures;        ///< FR-24: AI signature catalog override (JSON), "" = built in.
   bool plain_process_names = false; ///< Tenant opt-in: other processes' names in plain text (default: keyed hashes).
   double power_threshold = 10.0;    ///< Power incident: CPU % of one core, sustained (AC).
   double power_threshold_battery = 10.0;  ///< Same on battery.
@@ -282,6 +285,11 @@ ieso::SRESULT parse_args(int argc, char** argv, Args& out) {
       out.process_graph = true;
     } else if (a == "--resolve-hosts") {
       out.resolve_hosts = true;
+    } else if (a == "--ai-workloads") {
+      out.ai_workloads = true;
+    } else if (a == "--ai-signatures" && has_value) {
+      out.ai_signatures = argv[++i];
+      out.ai_workloads = true;
     } else if (a == "--process-names" && has_value) {
       const std::string v = argv[++i];
       if (v != "plain" && v != "hashed") return SRESULT::InvalidArgument;
@@ -522,6 +530,11 @@ ieso::SRESULT run_agent(const Args& args) {
     graph_opts.resolve_hosts = args.resolve_hosts;
     HS_RETURN_IF_FAILED(runtime.add(std::make_shared<macos::ProcessGraphActor>(bus, factory, clock, graph_opts)));
   }
+  if (args.ai_workloads) {
+    macos::AiWorkloadOptions ai_opts;
+    ai_opts.signatures_file = args.ai_signatures;
+    HS_RETURN_IF_FAILED(runtime.add(std::make_shared<macos::AiWorkloadActor>(bus, factory, clock, ai_opts)));
+  }
   if (args.system_wide) {
     HS_RETURN_IF_FAILED(runtime.add(std::make_shared<macos::SystemMonitorActor>(bus, factory, clock, sopts_sys)));
     HS_TRACE_INFO(kComponent, "process names of other processes: {}",
@@ -562,7 +575,7 @@ int main(int argc, char** argv) {
         "                     [--file-watch-policy ~/Library/Application\\ Support/ieso/file-watch.json]\n"
         "                     [--system-wide [--process-names plain|hashed] [--power-threshold 10]\n"
         "                      [--power-threshold-battery 10] [--power-allowlist Xcode,zoom.us]]\n"
-        "                     [--process-graph [--resolve-hosts]]\n",
+        "                     [--process-graph [--resolve-hosts]] [--ai-workloads [--ai-signatures FILE]]\n",
         stderr);
     return 2;
   }
