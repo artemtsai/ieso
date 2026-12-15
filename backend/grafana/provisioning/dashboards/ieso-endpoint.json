@@ -644,7 +644,7 @@
                 "value": [
                   {
                     "title": "Asset graph: everyone involved in this detection",
-                    "url": "/d/ieso-asset-graph/ieso-asset-graph?orgId=1&${endpoint:queryparam}&var-detection=${__data.fields.Incident}&var-process=&var-incidents_only=0&time=${__value.time}&time.window=3600000",
+                    "url": "/d/ieso-asset-graph/ieso-asset-graph?orgId=1&${endpoint:queryparam}&var-detection=${__data.fields.Incident}&var-process=&var-incidents_only=0&var-files=1&time=${__value.time}&time.window=3600000",
                     "targetBlank": false
                   }
                 ]
