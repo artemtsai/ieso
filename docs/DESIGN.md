@@ -375,7 +375,9 @@ portable builder (`ieso/core/process_graph.hpp`) turns that into a graph.
     with edge colors per kind and nodes in red when that process had an incident in the 15 minutes before.
   - Filters: `kinds`, `process` (a node and its neighbors) and `hide_parent`.
 - **Grafana.** The **Ieso - asset graph** dashboard reads the API through the Infinity data source. Its time range
-  picks the snapshot, so you can go back to the moment of an incident.
+  picks the snapshot, so you can go back to the moment of an incident. To scroll through time, a **step bar**
+  (−10 min, previous, next, +10 min, latest) and a **timeline** (processes, links and incidents per snapshot; click
+  a point) set a picked moment (`pick`, the `at` variable), which wins over the end of the range.
 - **Users.** People's accounts leave the Mac only as `user-<first 24 hex of user_ref>` (FR-18, whatever
   `--process-names` says; 24 because the redactor treats 32+ hex as a secret), or as "unidentified user" without
   `--identity-key`. The control plane resolves them from the graph's tenant directory. System accounts (uid < 500)

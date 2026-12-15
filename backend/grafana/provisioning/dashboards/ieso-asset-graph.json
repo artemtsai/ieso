@@ -148,6 +148,18 @@
           "text": "",
           "value": ""
         }
+      },
+      {
+        "name": "at",
+        "label": "Graph at",
+        "type": "textbox",
+        "hide": 2,
+        "query": "",
+        "current": {
+          "text": "",
+          "value": ""
+        },
+        "description": "A picked moment (Unix ms) from the step bar or timeline; empty = end of the time range"
       }
     ]
   },
@@ -166,9 +178,9 @@
       }
     },
     {
-      "id": 1,
-      "type": "nodeGraph",
-      "title": "Process interactions (end of the time range)",
+      "id": 10,
+      "type": "table",
+      "title": "Step through snapshots",
       "datasource": {
         "type": "yesoreyeram-infinity-datasource",
         "uid": "ieso-api"
@@ -176,6 +188,451 @@
       "gridPos": {
         "x": 0,
         "y": 1,
+        "w": 24,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "step",
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "ieso-api"
+          },
+          "type": "json",
+          "source": "url",
+          "parser": "backend",
+          "format": "table",
+          "url": "http://control-plane:8000/v1/admin/graph/step",
+          "root_selector": "",
+          "url_options": {
+            "method": "GET",
+            "params": [
+              {
+                "key": "endpoint",
+                "value": "$endpoint"
+              },
+              {
+                "key": "at",
+                "value": "${__to}"
+              },
+              {
+                "key": "pick",
+                "value": "$at"
+              }
+            ]
+          },
+          "columns": [
+            {
+              "selector": "back10",
+              "text": "back10",
+              "type": "number"
+            },
+            {
+              "selector": "back1",
+              "text": "back1",
+              "type": "number"
+            },
+            {
+              "selector": "current",
+              "text": "current",
+              "type": "number"
+            },
+            {
+              "selector": "fwd1",
+              "text": "fwd1",
+              "type": "number"
+            },
+            {
+              "selector": "fwd10",
+              "text": "fwd10",
+              "type": "number"
+            },
+            {
+              "selector": "latest",
+              "text": "latest",
+              "type": "number"
+            },
+            {
+              "selector": "mode",
+              "text": "mode",
+              "type": "string"
+            }
+          ]
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "md",
+        "footer": {
+          "show": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dateTimeAsIso",
+          "noValue": "\u2014",
+          "custom": {
+            "align": "center",
+            "cellOptions": {
+              "type": "auto"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "back10"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "\u25c0\u25c0 \u221210 min"
+              },
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Back 10 minutes",
+                    "url": "/d/ieso-asset-graph/ieso-asset-graph?orgId=1&${__url_time_range}&${endpoint:queryparam}&${kinds:queryparam}&${ipc_only:queryparam}&${people_only:queryparam}&${user_procs:queryparam}&${process:queryparam}&var-at=${__value.raw}"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "back1"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "\u25c0 previous snapshot"
+              },
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Previous snapshot",
+                    "url": "/d/ieso-asset-graph/ieso-asset-graph?orgId=1&${__url_time_range}&${endpoint:queryparam}&${kinds:queryparam}&${ipc_only:queryparam}&${people_only:queryparam}&${user_procs:queryparam}&${process:queryparam}&var-at=${__value.raw}"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "current"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Showing"
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#3274D9"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "fwd1"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "next snapshot \u25b6"
+              },
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Next snapshot",
+                    "url": "/d/ieso-asset-graph/ieso-asset-graph?orgId=1&${__url_time_range}&${endpoint:queryparam}&${kinds:queryparam}&${ipc_only:queryparam}&${people_only:queryparam}&${user_procs:queryparam}&${process:queryparam}&var-at=${__value.raw}"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "fwd10"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "+10 min \u25b6\u25b6"
+              },
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Forward 10 minutes",
+                    "url": "/d/ieso-asset-graph/ieso-asset-graph?orgId=1&${__url_time_range}&${endpoint:queryparam}&${kinds:queryparam}&${ipc_only:queryparam}&${people_only:queryparam}&${user_procs:queryparam}&${process:queryparam}&var-at=${__value.raw}"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "latest"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Latest \u27f3 (follow the time range)"
+              },
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Back to the end of the time range",
+                    "url": "/d/ieso-asset-graph/ieso-asset-graph?orgId=1&${__url_time_range}&${endpoint:queryparam}&${kinds:queryparam}&${ipc_only:queryparam}&${people_only:queryparam}&${user_procs:queryparam}&${process:queryparam}&var-at="
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "mode"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Following"
+              },
+              {
+                "id": "unit",
+                "value": "string"
+              }
+            ]
+          }
+        ]
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "indexByName": {
+              "back10": 0,
+              "back1": 1,
+              "current": 2,
+              "fwd1": 3,
+              "fwd10": 4,
+              "latest": 5,
+              "mode": 6
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Timeline: graph size and incidents per snapshot (click a point to see the graph then)",
+      "datasource": {
+        "type": "yesoreyeram-infinity-datasource",
+        "uid": "ieso-api"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 5,
+        "w": 24,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "timeline",
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "ieso-api"
+          },
+          "type": "json",
+          "source": "url",
+          "parser": "backend",
+          "format": "table",
+          "url": "http://control-plane:8000/v1/admin/graph/timeline",
+          "root_selector": "",
+          "url_options": {
+            "method": "GET",
+            "params": [
+              {
+                "key": "endpoint",
+                "value": "$endpoint"
+              },
+              {
+                "key": "start",
+                "value": "${__from}"
+              },
+              {
+                "key": "end",
+                "value": "${__to}"
+              }
+            ]
+          },
+          "columns": [
+            {
+              "selector": "time",
+              "text": "time",
+              "type": "timestamp_epoch"
+            },
+            {
+              "selector": "processes",
+              "text": "processes",
+              "type": "number"
+            },
+            {
+              "selector": "links",
+              "text": "links",
+              "type": "number"
+            },
+            {
+              "selector": "incidents",
+              "text": "incidents",
+              "type": "number"
+            }
+          ]
+        }
+      ],
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "right"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "always",
+            "pointSize": 4,
+            "spanNulls": true
+          },
+          "links": [
+            {
+              "title": "Show the graph at ${__value.time:date:YYYY-MM-DD HH:mm:ss}",
+              "url": "/d/ieso-asset-graph/ieso-asset-graph?orgId=1&${__url_time_range}&${endpoint:queryparam}&${kinds:queryparam}&${ipc_only:queryparam}&${people_only:queryparam}&${user_procs:queryparam}&${process:queryparam}&var-at=${__value.time}"
+            }
+          ]
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "processes"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Processes"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "links"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Links"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#A352CC"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "incidents"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Incidents"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#E02F44"
+                }
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "bars"
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 80
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "min",
+                "value": 0
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 1,
+      "type": "nodeGraph",
+      "title": "Process interactions at the moment shown in the step bar",
+      "datasource": {
+        "type": "yesoreyeram-infinity-datasource",
+        "uid": "ieso-api"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 12,
         "w": 18,
         "h": 22
       },
@@ -226,6 +683,10 @@
               {
                 "key": "user_processes",
                 "value": "$user_procs"
+              },
+              {
+                "key": "pick",
+                "value": "$at"
               }
             ]
           },
@@ -343,6 +804,10 @@
               {
                 "key": "user_processes",
                 "value": "$user_procs"
+              },
+              {
+                "key": "pick",
+                "value": "$at"
               }
             ]
           },
@@ -411,7 +876,7 @@
       },
       "gridPos": {
         "x": 18,
-        "y": 1,
+        "y": 12,
         "w": 6,
         "h": 22
       },
@@ -462,6 +927,10 @@
               {
                 "key": "user_processes",
                 "value": "$user_procs"
+              },
+              {
+                "key": "pick",
+                "value": "$at"
               }
             ]
           },

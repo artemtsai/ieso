@@ -165,6 +165,45 @@ DEFAULT_NODE_RADIUS = 40
 GRAPH_LABEL_MAX = 14  # characters that fit inside a Node Graph circle
 
 
+def match_graph_endpoint(selection: str, known: list[str]) -> tuple[Optional[str], str]:
+    """A Grafana endpoint selection -> the one endpoint whose graph to show.
+
+    The endpoint timeline's dropdown defaults to All, which Grafana sends as a regex (".+") or a list ("{a,b}").
+    One matching endpoint with graphs is used; several get a reason instead of a guess."""
+    if selection in known:
+        return selection, ""
+    s = selection.strip()
+    if s in ("", "$__all", "All"):
+        s = ".*"
+    if s[:1] in "{(" and s[-1:] in "})":
+        s = s[1:-1]
+    patterns = []
+    for p in re.split(r"[,|]", s):
+        try:
+            patterns.append(re.compile(p))
+        except re.error:
+            patterns.append(re.compile(re.escape(p)))
+    hits = [e for e in known if any(p.fullmatch(e) for p in patterns)]
+    if len(hits) == 1:
+        return hits[0], ""
+    if not hits:
+        return None, "no snapshot for this endpoint"
+    return None, f"{len(hits)} endpoints have graphs: pick one in the Endpoint dropdown"
+
+
+def graph_size(graph: dict) -> tuple[int, int]:
+    """(processes, links) of a snapshot, for the timeline."""
+    return (sum(1 for n in graph.get("nodes", []) if n.get("kind") == "process"), len(graph.get("edges", [])))
+
+
+def iso_ms(text: str) -> int:
+    """An event time (ISO 8601, "Z" or offset) as Unix ms; 0 when unparsable."""
+    try:
+        return int(datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp() * 1000)
+    except ValueError:
+        return 0
+
+
 def short_label(name: str, kind: str = "process") -> str:
     """A node name short enough for the circle (full name stays in detail__name)."""
     if name.startswith("/"):  # file node: its basename
@@ -475,6 +514,8 @@ class Index:
               tenant TEXT, group_ref TEXT, name TEXT, PRIMARY KEY (tenant, group_ref));
             CREATE TABLE IF NOT EXISTS graphs (
               endpoint TEXT, ts INTEGER, data BLOB, PRIMARY KEY (endpoint, ts));
+            CREATE TABLE IF NOT EXISTS graph_sizes (
+              endpoint TEXT, ts INTEGER, processes INTEGER, links INTEGER, PRIMARY KEY (endpoint, ts));
             """
         )
 
@@ -677,11 +718,52 @@ class Index:
 
     # ---- asset graph (FR-23): one snapshot per endpoint per minute, kept GRAPH_RETENTION_MS ----
     def add_graph(self, endpoint: str, ts: int, graph_json: str) -> None:
+        processes, links = graph_size(json.loads(graph_json))
         with self._lock:
             self._db.execute("INSERT OR REPLACE INTO graphs VALUES(?,?,?)",
                              (endpoint, ts, gzip.compress(graph_json.encode())))
+            self._db.execute("INSERT OR REPLACE INTO graph_sizes VALUES(?,?,?,?)", (endpoint, ts, processes, links))
             self._db.execute("DELETE FROM graphs WHERE ts < ?", (ts - GRAPH_RETENTION_MS,))
+            self._db.execute("DELETE FROM graph_sizes WHERE ts < ?", (ts - GRAPH_RETENTION_MS,))
             self._db.commit()
+
+    def graph_times(self, endpoint: str, from_ms: int, to_ms: int) -> list[tuple[int, int, int]]:
+        """(ts, processes, links) of every snapshot in [from, to]; sizes of older snapshots are filled in once."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT g.ts, s.processes, s.links FROM graphs g LEFT JOIN graph_sizes s "
+                "ON s.endpoint = g.endpoint AND s.ts = g.ts WHERE g.endpoint = ? AND g.ts >= ? AND g.ts <= ? "
+                "ORDER BY g.ts", (endpoint, from_ms, to_ms)).fetchall()
+            out = []
+            for ts, processes, links in rows:
+                if processes is None:  # stored before sizes were kept
+                    data = self._db.execute("SELECT data FROM graphs WHERE endpoint = ? AND ts = ?",
+                                            (endpoint, ts)).fetchone()[0]
+                    processes, links = graph_size(json.loads(gzip.decompress(data)))
+                    self._db.execute("INSERT OR REPLACE INTO graph_sizes VALUES(?,?,?,?)",
+                                     (endpoint, ts, processes, links))
+                out.append((ts, processes, links))
+            self._db.commit()
+        return out
+
+    def graph_step(self, endpoint: str, at_ms: int) -> dict[str, Optional[int]]:
+        """The snapshot shown at at_ms and its neighbours: one back/forward, ten minutes back/forward, the latest."""
+        one = lambda sql, *a: (lambda r: r[0] if r and r[0] is not None else None)(
+            self._db.execute(sql, (endpoint, *a)).fetchone())
+        with self._lock:
+            cur = one("SELECT MAX(ts) FROM graphs WHERE endpoint = ? AND ts <= ?", at_ms)
+            latest = one("SELECT MAX(ts) FROM graphs WHERE endpoint = ?")
+            if cur is None:
+                return {"current": None, "back1": None, "fwd1": one(
+                    "SELECT MIN(ts) FROM graphs WHERE endpoint = ? AND ts > ?", at_ms), "back10": None,
+                    "fwd10": None, "latest": latest}
+            fwd10 = one("SELECT MAX(ts) FROM graphs WHERE endpoint = ? AND ts <= ?", cur + 600_000)
+            return {"current": cur,
+                    "back1": one("SELECT MAX(ts) FROM graphs WHERE endpoint = ? AND ts < ?", cur),
+                    "fwd1": one("SELECT MIN(ts) FROM graphs WHERE endpoint = ? AND ts > ?", cur),
+                    "back10": one("SELECT MAX(ts) FROM graphs WHERE endpoint = ? AND ts <= ?", cur - 600_000),
+                    "fwd10": fwd10 if fwd10 is not None and fwd10 > cur else None,
+                    "latest": latest}
 
     def graph_at(self, endpoint: str, at_ms: int) -> Optional[dict]:
         with self._lock:
@@ -692,6 +774,13 @@ class Index:
     def graph_endpoints(self) -> list[str]:
         with self._lock:
             return [r[0] for r in self._db.execute("SELECT DISTINCT endpoint FROM graphs ORDER BY endpoint")]
+
+    def incidents_between_with_time(self, endpoint: str, start_iso: str, end_iso: str) -> list[dict]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT time FROM events WHERE endpoint = ? AND time >= ? AND time <= ? AND kind != 'bundle'",
+                (endpoint, start_iso, end_iso)).fetchall()
+        return [{"time": r["time"]} for r in rows]
 
     def incidents_between(self, endpoint: str, start_iso: str, end_iso: str) -> list[dict]:
         with self._lock:
@@ -793,13 +882,53 @@ def create_app(index: Index, store: BundleStore, signer: Optional[ProbeSigner] =
     def admin_graph_endpoints() -> list[dict]:
         return [{"endpoint": e} for e in index.graph_endpoints()]  # for the Grafana endpoint variable
 
+    @app.get("/v1/admin/graph/timeline")
+    def admin_graph_timeline(endpoint: str, start: int = 0, end: int = 0) -> list[dict]:
+        """One row per snapshot in [start, end] (Unix ms): size, and incidents since the previous snapshot."""
+        endpoint, _ = match_graph_endpoint(endpoint, index.graph_endpoints())
+        if endpoint is None:
+            return []
+        end = end or int(time.time() * 1000)
+        start = start or end - GRAPH_RETENTION_MS
+        times = index.graph_times(endpoint, start, end)
+        if not times:
+            return []
+        iso = lambda ms: datetime.fromtimestamp(ms / 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+        hits = sorted(iso_ms(i.get("time", "")) for i in index.incidents_between_with_time(
+            endpoint, iso(times[0][0] - 60_000), iso(times[-1][0]) + "Z"))
+        rows, k, prev = [], 0, times[0][0] - 60_000
+        for ts, processes, links in times:
+            n = 0
+            while k < len(hits) and hits[k] <= ts:
+                n += hits[k] > prev
+                k += 1
+            rows.append({"time": ts, "processes": processes, "links": links, "incidents": n})
+            prev = ts
+        return rows
+
+    @app.get("/v1/admin/graph/step")
+    def admin_graph_step(endpoint: str, at: int = 0, pick: str = "") -> list[dict]:
+        """The step bar: the snapshot shown and its neighbours (Unix ms, null when there is none)."""
+        picked = pick.isdigit()
+        at_ms = int(pick) if picked else (at or int(time.time() * 1000))
+        endpoint, why = match_graph_endpoint(endpoint, index.graph_endpoints())
+        if endpoint is None:
+            return [{"back10": None, "back1": None, "current": None, "fwd1": None, "fwd10": None, "latest": None,
+                     "mode": why}]
+        s = index.graph_step(endpoint, at_ms)
+        return [{"back10": s["back10"], "back1": s["back1"], "current": s["current"], "fwd1": s["fwd1"],
+                 "fwd10": s["fwd10"], "latest": s["latest"],
+                 "mode": "picked moment" if picked else "end of the time range"}]
+
     @app.get("/v1/admin/graph")
     def admin_graph(endpoint: str, at: int = 0, kinds: str = "", process: str = "", hide_parent: int = 0,
-                    table: str = "", people_only: int = 0, user_processes: int = 0) -> Any:
-        at_ms = at or int(time.time() * 1000)
-        graph = index.graph_at(endpoint, at_ms)
+                    table: str = "", people_only: int = 0, user_processes: int = 0, pick: str = "") -> Any:
+        at_ms = int(pick) if pick.isdigit() else (at or int(time.time() * 1000))  # pick: a moment from the timeline
+        endpoint, why = match_graph_endpoint(endpoint, index.graph_endpoints())
+        graph = index.graph_at(endpoint, at_ms) if endpoint else None
         if graph is None:  # Grafana tables get a placeholder; API clients an honest empty graph
-            return placeholder_graph("no snapshot at or before this time")[table] if table in ("nodes", "edges") \
+            why = why or "no snapshot at or before this time"
+            return placeholder_graph(why)[table] if table in ("nodes", "edges") \
                 else {"ts": 0, "truncated": 0, "nodes": [], "edges": []}
         iso = lambda ms: datetime.fromtimestamp(ms / 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
         incidents = index.incidents_between(endpoint, iso(at_ms - GRAPH_INCIDENT_WINDOW_MS), iso(at_ms) + "Z")

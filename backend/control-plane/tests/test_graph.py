@@ -153,7 +153,7 @@ def test_empty_results_are_placeholders(tmp_path):
         rows = c.get("/v1/admin/graph?" + q).json()
         assert len(rows) == 1 and rows[0]["id"] in ("none", "e-none")
     nodes = c.get("/v1/admin/graph?endpoint=nope&table=nodes").json()
-    assert nodes[0]["title"] == "no snapshot at or before this time"
+    assert nodes[0]["title"] == "no snapshot for this endpoint"
 
 
 def test_people_and_user_process_switches():
@@ -182,3 +182,41 @@ def test_remote_host_labels():
     assert short_label("lb-140-82-112-21-iad.github.com", "remote") == "github.com"
     assert short_label("ip:1a2b3c4d", "remote") == "ip:1a2b3c4d"
     assert short_label("com.apple.WebKit.Networking", "process") == "com.apple.Web…"
+
+
+def test_timeline_and_step(tmp_path):
+    """The timeline lists every snapshot with its size and incidents; the step bar finds the neighbours."""
+    c = client(tmp_path)
+    for k in range(15):  # a snapshot a minute
+        c.post("/v1/graph", headers=CERT, json=snapshot(T0 + k * 60_000))
+    c.post("/v1/events", headers=CERT, json=[{
+        "specversion": "1.0", "id": "c2", "source": "ieso://endpoint/ep-demo", "type": "com.ieso.ProcessCrashDetected",
+        "time": iso(T0 + 3 * 60_000 - 5_000), "data": {"scope": "system", "process": "dbserver", "pid": 200}}])
+    rows = c.get(f"/v1/admin/graph/timeline?endpoint=ep-demo&start={T0}&end={T0 + 14 * 60_000}").json()
+    assert len(rows) == 15 and rows[0]["time"] == T0 and rows[0]["processes"] == 3 and rows[0]["links"] == 4
+    assert [r["incidents"] for r in rows].index(1) == 3 and sum(r["incidents"] for r in rows) == 1
+
+    step = c.get(f"/v1/admin/graph/step?endpoint=ep-demo&pick={T0 + 5 * 60_000 + 30_000}").json()[0]
+    assert step["current"] == T0 + 5 * 60_000 and step["mode"] == "picked moment"
+    assert step["back1"] == T0 + 4 * 60_000 and step["fwd1"] == T0 + 6 * 60_000
+    assert step["back10"] is None and step["fwd10"] == T0 + 14 * 60_000 and step["latest"] == T0 + 14 * 60_000
+    end = c.get(f"/v1/admin/graph/step?endpoint=ep-demo&at={T0 + 14 * 60_000}&pick=").json()[0]
+    assert end["mode"] == "end of the time range" and end["fwd1"] is None and end["back10"] == T0 + 4 * 60_000
+
+    picked = c.get(f"/v1/admin/graph?endpoint=ep-demo&at={T0 + 14 * 60_000}&pick={T0 + 60_000}").json()
+    assert picked["ts"] == T0 + 60_000  # pick wins over the end of the range
+
+
+def test_endpoint_selection_all(tmp_path):
+    """The endpoint timeline defaults to All (".+"): the one endpoint with graphs is shown; several need a pick."""
+    from app.main import match_graph_endpoint
+    assert match_graph_endpoint(".+", ["ep-demo"]) == ("ep-demo", "")
+    assert match_graph_endpoint("$__all", ["ep-demo"]) == ("ep-demo", "")
+    assert match_graph_endpoint("{ep-demo,ep-0001}", ["ep-demo"]) == ("ep-demo", "")
+    assert match_graph_endpoint(".+", ["ep-a", "ep-b"])[0] is None
+    assert match_graph_endpoint("ep-zzz", ["ep-demo"])[0] is None
+    c = client(tmp_path)
+    c.post("/v1/graph", headers=CERT, json=snapshot(T0))
+    assert c.get(f"/v1/admin/graph?endpoint=.%2B&at={T0 + 1000}").json()["ts"] == T0
+    assert c.get(f"/v1/admin/graph/step?endpoint=.%2B&at={T0 + 1000}").json()[0]["current"] == T0
+    assert len(c.get(f"/v1/admin/graph/timeline?endpoint=.%2B&start={T0}&end={T0 + 1000}").json()) == 1

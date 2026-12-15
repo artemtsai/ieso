@@ -43,7 +43,11 @@ Internal admin API (backend network only; the ingress answers 403), for FR-18:
   Node Graph tables. Kinds: `owner` (user → process), `parent`, `unix`, `pipe`, `loopback`, `network`, `file`.
   User nodes' `user-<ref>` names are resolved from the graph tenant's FR-18 directory.
   `people_only=1` keeps user nodes for people only (uid 501 and up); `user_processes=1` keeps only processes people
-  own (and what they reach). Both are switches on the dashboards (both on by default). `GET /v1/admin/graph/endpoints` lists endpoints that have graphs.
+  own (and what they reach). Both are switches on the dashboards (both on by default).
+- **Endpoints and time travel:** `GET /v1/admin/graph/endpoints` lists endpoints that have graphs. `pick=<ms>` on
+  `/v1/admin/graph` shows the snapshot at or before that moment. `GET /v1/admin/graph/timeline?endpoint=&start=&end=`
+  gives one row per snapshot (processes, links, incidents). `GET /v1/admin/graph/step?endpoint=&at=&pick=` gives the
+  shown snapshot and its neighbours (the step bar).
 - **Grafana:** the *Ieso - asset graph* dashboard reads both through the **Infinity** data source plugin
   (`yesoreyeram-infinity-datasource` 3.7.1, installed via `GF_INSTALL_PLUGINS`; data source `Ieso API`, allowed host
   `http://control-plane:8000`).
