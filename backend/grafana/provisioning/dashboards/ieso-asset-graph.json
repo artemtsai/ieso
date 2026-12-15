@@ -140,6 +140,37 @@
         ]
       },
       {
+        "name": "incidents_only",
+        "label": "Incidents",
+        "type": "custom",
+        "hide": 0,
+        "multi": false,
+        "includeAll": false,
+        "query": "all nodes : 0,involved only : 1,involved + neighbours : 2",
+        "current": {
+          "text": "all nodes",
+          "value": "0"
+        },
+        "options": [
+          {
+            "text": "all nodes",
+            "value": "0",
+            "selected": true
+          },
+          {
+            "text": "involved only",
+            "value": "1",
+            "selected": false
+          },
+          {
+            "text": "involved + neighbours",
+            "value": "2",
+            "selected": false
+          }
+        ],
+        "description": "Processes with an incident in the 15 minutes before the snapshot"
+      },
+      {
         "name": "process",
         "label": "Focus process",
         "type": "textbox",
@@ -294,7 +325,7 @@
                 "value": [
                   {
                     "title": "Back 10 minutes",
-                    "url": "/d/ieso-asset-graph/ieso-asset-graph?orgId=1&${__url_time_range}&${endpoint:queryparam}&${kinds:queryparam}&${ipc_only:queryparam}&${people_only:queryparam}&${user_procs:queryparam}&${process:queryparam}&var-at=${__value.raw}"
+                    "url": "/d/ieso-asset-graph/ieso-asset-graph?orgId=1&${__url_time_range}&${endpoint:queryparam}&${kinds:queryparam}&${ipc_only:queryparam}&${people_only:queryparam}&${user_procs:queryparam}&${process:queryparam}&${incidents_only:queryparam}&var-at=${__value.raw}"
                   }
                 ]
               }
@@ -315,7 +346,7 @@
                 "value": [
                   {
                     "title": "Previous snapshot",
-                    "url": "/d/ieso-asset-graph/ieso-asset-graph?orgId=1&${__url_time_range}&${endpoint:queryparam}&${kinds:queryparam}&${ipc_only:queryparam}&${people_only:queryparam}&${user_procs:queryparam}&${process:queryparam}&var-at=${__value.raw}"
+                    "url": "/d/ieso-asset-graph/ieso-asset-graph?orgId=1&${__url_time_range}&${endpoint:queryparam}&${kinds:queryparam}&${ipc_only:queryparam}&${people_only:queryparam}&${user_procs:queryparam}&${process:queryparam}&${incidents_only:queryparam}&var-at=${__value.raw}"
                   }
                 ]
               }
@@ -362,7 +393,7 @@
                 "value": [
                   {
                     "title": "Next snapshot",
-                    "url": "/d/ieso-asset-graph/ieso-asset-graph?orgId=1&${__url_time_range}&${endpoint:queryparam}&${kinds:queryparam}&${ipc_only:queryparam}&${people_only:queryparam}&${user_procs:queryparam}&${process:queryparam}&var-at=${__value.raw}"
+                    "url": "/d/ieso-asset-graph/ieso-asset-graph?orgId=1&${__url_time_range}&${endpoint:queryparam}&${kinds:queryparam}&${ipc_only:queryparam}&${people_only:queryparam}&${user_procs:queryparam}&${process:queryparam}&${incidents_only:queryparam}&var-at=${__value.raw}"
                   }
                 ]
               }
@@ -383,7 +414,7 @@
                 "value": [
                   {
                     "title": "Forward 10 minutes",
-                    "url": "/d/ieso-asset-graph/ieso-asset-graph?orgId=1&${__url_time_range}&${endpoint:queryparam}&${kinds:queryparam}&${ipc_only:queryparam}&${people_only:queryparam}&${user_procs:queryparam}&${process:queryparam}&var-at=${__value.raw}"
+                    "url": "/d/ieso-asset-graph/ieso-asset-graph?orgId=1&${__url_time_range}&${endpoint:queryparam}&${kinds:queryparam}&${ipc_only:queryparam}&${people_only:queryparam}&${user_procs:queryparam}&${process:queryparam}&${incidents_only:queryparam}&var-at=${__value.raw}"
                   }
                 ]
               }
@@ -404,7 +435,7 @@
                 "value": [
                   {
                     "title": "Back to the end of the time range",
-                    "url": "/d/ieso-asset-graph/ieso-asset-graph?orgId=1&${__url_time_range}&${endpoint:queryparam}&${kinds:queryparam}&${ipc_only:queryparam}&${people_only:queryparam}&${user_procs:queryparam}&${process:queryparam}&var-at="
+                    "url": "/d/ieso-asset-graph/ieso-asset-graph?orgId=1&${__url_time_range}&${endpoint:queryparam}&${kinds:queryparam}&${ipc_only:queryparam}&${people_only:queryparam}&${user_procs:queryparam}&${process:queryparam}&${incidents_only:queryparam}&var-at="
                   }
                 ]
               }
@@ -537,7 +568,7 @@
           "links": [
             {
               "title": "Show the graph at ${__value.time:date:YYYY-MM-DD HH:mm:ss}",
-              "url": "/d/ieso-asset-graph/ieso-asset-graph?orgId=1&${__url_time_range}&${endpoint:queryparam}&${kinds:queryparam}&${ipc_only:queryparam}&${people_only:queryparam}&${user_procs:queryparam}&${process:queryparam}&var-at=${__value.time}"
+              "url": "/d/ieso-asset-graph/ieso-asset-graph?orgId=1&${__url_time_range}&${endpoint:queryparam}&${kinds:queryparam}&${ipc_only:queryparam}&${people_only:queryparam}&${user_procs:queryparam}&${process:queryparam}&${incidents_only:queryparam}&var-at=${__value.time}"
             }
           ]
         },
@@ -687,6 +718,10 @@
               {
                 "key": "pick",
                 "value": "$at"
+              },
+              {
+                "key": "incidents_only",
+                "value": "$incidents_only"
               }
             ]
           },
@@ -808,6 +843,10 @@
               {
                 "key": "pick",
                 "value": "$at"
+              },
+              {
+                "key": "incidents_only",
+                "value": "$incidents_only"
               }
             ]
           },
@@ -931,6 +970,10 @@
               {
                 "key": "pick",
                 "value": "$at"
+              },
+              {
+                "key": "incidents_only",
+                "value": "$incidents_only"
               }
             ]
           },

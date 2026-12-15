@@ -158,7 +158,8 @@ EDGE_COLORS = {"parent": "#8E8E8E", "unix": "#A352CC", "pipe": "#5794F2", "loopb
                "network": "#FF9830", "file": "#73BF69", "owner": "#FADE2A"}
 NODE_COLORS = {"process": "#5794F2", "remote": "#FF9830", "file": "#73BF69", "user": "#FADE2A",
                "incident": "#E02F44"}
-NODE_RADIUS = {"user": 55}  # user nodes are drawn bigger, with a person icon instead of stats
+NODE_RADIUS = {"user": 55, "remote": 45, "file": 35}  # non-process nodes: an icon instead of the name inside
+NODE_ICONS = {"user": "user", "remote": "cloud", "file": "file-alt"}  # Grafana icon names
 DEFAULT_NODE_RADIUS = 40
 
 
@@ -219,6 +220,15 @@ def is_person_uid(uid: Any) -> bool:
     return isinstance(uid, int) and 500 <= uid <= 0x7FFFFFFF
 
 
+def node_title(name: str, kind: str, links: int) -> str:
+    """Line under a node: the name for icon nodes (a file by its basename), the link count for processes."""
+    if kind == "process":
+        return f"{links} link" + ("" if links == 1 else "s")
+    if kind == "file":
+        return name.rsplit("/", 1)[-1] or name
+    return name
+
+
 def node_role(n: dict, kind: str, hot: bool) -> str:
     """Second line under a Node Graph node: what it is, in words."""
     if hot:
@@ -235,13 +245,19 @@ def node_role(n: dict, kind: str, hot: bool) -> str:
 
 def flatten_graph(graph: dict, incidents: list[dict], kinds: Optional[set] = None, focus: str = "",
                   hide_parent: bool = False, resolve_user: Optional[Callable[[str], str]] = None,
-                  people_only: bool = False, user_processes: bool = False) -> dict:
+                  people_only: bool = False, user_processes: bool = False, incidents_only: int = 0) -> dict:
     """Snapshot -> the two tables Grafana's Node Graph wants (nodes, edges), with the incident overlay and filters.
 
     User nodes (one per account) get an "owner" edge to each process shown that they own, so they never pull
     processes into the view by themselves. people_only: user nodes for people only, not system accounts.
-    user_processes: only processes people own; remote hosts and files left without an edge go with them."""
+    user_processes: only processes people own; remote hosts and files left without an edge go with them.
+    incidents_only: 1 = only processes with an incident in the window (and the edges between them), 2 = those
+    and their direct neighbours."""
     nodes = {n["id"]: n for n in graph.get("nodes", [])}
+    hot_pids = {int(i["data"].get("pid") or 0) for i in incidents}
+    hot_names = {i["data"].get("process") for i in incidents if i["data"].get("process")}
+    hot_ids = {i for i, n in nodes.items() if n.get("kind") == "process"
+               and (int(n.get("pid") or 0) in hot_pids or n.get("name") in hot_names)}
     system_procs = {i for i, n in nodes.items() if n.get("kind") == "process" and not is_person_uid(n.get("uid"))} \
         if user_processes else set()
     edges = [e for e in graph.get("edges", []) if (not kinds or e["kind"] in kinds)
@@ -253,6 +269,13 @@ def flatten_graph(graph: dict, incidents: list[dict], kinds: Optional[set] = Non
     used = {e["source"] for e in edges} | {e["target"] for e in edges}
     if not hide_parent and not kinds and not focus:
         used |= {i for i, n in nodes.items() if n.get("kind") == "process" and i not in system_procs}
+    if incidents_only:
+        seeds = hot_ids - system_procs
+        if incidents_only == 1:
+            edges = [e for e in edges if e["source"] in seeds and e["target"] in seeds]
+        else:
+            edges = [e for e in edges if e["source"] in seeds or e["target"] in seeds]
+        used = (seeds & used if focus else seeds) | {e["source"] for e in edges} | {e["target"] for e in edges}
     if not kinds or "owner" in kinds:
         for i in sorted(used):
             n = nodes.get(i)
@@ -262,8 +285,6 @@ def flatten_graph(graph: dict, incidents: list[dict], kinds: Optional[set] = Non
             if owner in nodes and not (people_only and not is_person_uid(n.get("uid"))):
                 edges.append({"source": owner, "target": i, "kind": "owner", "label": "", "count": 1})
         used |= {e["source"] for e in edges if e["kind"] == "owner"}
-    hot_pids = {int(i["data"].get("pid") or 0) for i in incidents}
-    hot_names = {i["data"].get("process") for i in incidents if i["data"].get("process")}
     degree: dict[str, int] = {}
     for e in edges:
         degree[e["source"]] = degree.get(e["source"], 0) + 1
@@ -273,7 +294,7 @@ def flatten_graph(graph: dict, incidents: list[dict], kinds: Optional[set] = Non
         n = nodes.get(i)
         if n is None:
             continue
-        hot = n.get("kind") == "process" and (int(n.get("pid") or 0) in hot_pids or n.get("name") in hot_names)
+        hot = i in hot_ids
         kind = n.get("kind", "process")
         name = str(n.get("name", i))
         if kind == "user" and resolve_user is not None:
@@ -283,11 +304,12 @@ def flatten_graph(graph: dict, incidents: list[dict], kinds: Optional[set] = Non
         out_nodes.append({
             # Node Graph draws mainstat/secondarystat inside the circle and title/subtitle under it.
             "id": i, "mainstat": short_label(name, kind), "secondarystat": node_role(n, kind, hot),
-            # A user node shows its name under the icon, and how many of the shown processes it owns.
-            "title": name if user else f"{links} link" + ("" if links == 1 else "s"),
+            # Icon nodes (user, remote host, shared file) show their name under the icon instead of inside.
+            "title": node_title(name, kind, links),
             "subtitle": (f"owns {links} process" + ("" if links == 1 else "es")) if user
-            else (f"pid {n['pid']}" if kind == "process" else kind),
-            "icon": "user" if user else "", "nodeRadius": NODE_RADIUS.get(kind, DEFAULT_NODE_RADIUS),
+            else f"pid {n['pid']}" if kind == "process"
+            else f"{'remote host' if kind == 'remote' else 'shared file'} · {links} link" + ("" if links == 1 else "s"),
+            "icon": NODE_ICONS.get(kind, ""), "nodeRadius": NODE_RADIUS.get(kind, DEFAULT_NODE_RADIUS),
             "detail__name": name, "detail__links": links,
             "color": NODE_COLORS["incident"] if hot else NODE_COLORS.get(kind, "#5794F2"),
             "detail__kind": kind, "detail__uid": str(n.get("uid", "")) if kind in ("process", "user") else "",
@@ -922,7 +944,8 @@ def create_app(index: Index, store: BundleStore, signer: Optional[ProbeSigner] =
 
     @app.get("/v1/admin/graph")
     def admin_graph(endpoint: str, at: int = 0, kinds: str = "", process: str = "", hide_parent: int = 0,
-                    table: str = "", people_only: int = 0, user_processes: int = 0, pick: str = "") -> Any:
+                    table: str = "", people_only: int = 0, user_processes: int = 0, pick: str = "",
+                    incidents_only: int = 0) -> Any:
         at_ms = int(pick) if pick.isdigit() else (at or int(time.time() * 1000))  # pick: a moment from the timeline
         endpoint, why = match_graph_endpoint(endpoint, index.graph_endpoints())
         graph = index.graph_at(endpoint, at_ms) if endpoint else None
@@ -936,9 +959,11 @@ def create_app(index: Index, store: BundleStore, signer: Optional[ProbeSigner] =
         tenant = graph.get("tenant", "")
         flat = flatten_graph(graph, incidents, wanted or None, process if process not in ("$__all", "All") else "",
                              bool(hide_parent), lambda name: index.resolve_graph_user(tenant, name),
-                             bool(people_only), bool(user_processes))
+                             bool(people_only), bool(user_processes), incidents_only)
         if table in ("nodes", "edges") and not flat["nodes"]:
-            flat = placeholder_graph("nothing matches these filters")
+            flat = placeholder_graph(
+                "no incident in the 15 min before this snapshot" + (" among user processes" if user_processes else "")
+                if incidents_only else "nothing matches these filters")
         if table == "edges" and not flat["edges"]:  # an empty edges frame breaks the Node Graph panel too
             nid = flat["nodes"][0]["id"]
             flat["edges"] = [{"id": "e-none", "source": nid, "target": nid, "mainstat": "", "color": "#8E8E8E",

@@ -220,3 +220,38 @@ def test_endpoint_selection_all(tmp_path):
     assert c.get(f"/v1/admin/graph?endpoint=.%2B&at={T0 + 1000}").json()["ts"] == T0
     assert c.get(f"/v1/admin/graph/step?endpoint=.%2B&at={T0 + 1000}").json()[0]["current"] == T0
     assert len(c.get(f"/v1/admin/graph/timeline?endpoint=.%2B&start={T0}&end={T0 + 1000}").json()) == 1
+
+
+def test_incidents_only():
+    """1 = only processes with an incident (and edges among them); 2 = those and their neighbours."""
+    g = {"ts": 1, "nodes": [{"id": "p:1", "kind": "process", "name": "Notes", "pid": 1, "uid": 501},
+                            {"id": "p:2", "kind": "process", "name": "helper", "pid": 2, "uid": 501},
+                            {"id": "p:3", "kind": "process", "name": "Safari", "pid": 3, "uid": 501},
+                            {"id": "r/1.2.3.4", "kind": "remote", "name": "1.2.3.4"},
+                            {"id": "u:501", "kind": "user", "name": "alice", "uid": 501}],
+         "edges": [{"source": "p:1", "target": "p:2", "kind": "unix", "label": "", "count": 1},
+                   {"source": "p:1", "target": "r/1.2.3.4", "kind": "network", "label": ":443", "count": 1},
+                   {"source": "p:2", "target": "p:3", "kind": "pipe", "label": "", "count": 1}]}
+    crash = [{"kind": "crash", "data": {"process": "Notes", "pid": 1}}]
+    kinds = {"owner", "unix", "pipe", "network"}
+    ids = lambda f: {x["id"] for x in f["nodes"]}
+    assert ids(flatten_graph(g, crash, kinds, "", True, incidents_only=1)) == {"p:1", "u:501"}
+    assert ids(flatten_graph(g, crash, kinds, "", True, incidents_only=2)) == {"p:1", "p:2", "r/1.2.3.4", "u:501"}
+    assert flatten_graph(g, [], kinds, "", True, incidents_only=1)["nodes"] == []
+
+
+def test_node_icons():
+    """Processes: name inside; users, remote hosts and files: an icon, name under it, each its own color."""
+    g = {"ts": 1, "nodes": [{"id": "p:1", "kind": "process", "name": "Notes", "pid": 1, "uid": 501},
+                            {"id": "r/1.2.3.4", "kind": "remote", "name": "gitlab.example.net"},
+                            {"id": "f:/Users/<user>/a.txt", "kind": "file", "name": "/Users/<user>/a.txt"},
+                            {"id": "u:501", "kind": "user", "name": "alice", "uid": 501}],
+         "edges": [{"source": "p:1", "target": "r/1.2.3.4", "kind": "network", "label": ":443", "count": 1},
+                   {"source": "p:1", "target": "f:/Users/<user>/a.txt", "kind": "file", "label": "", "count": 1}]}
+    n = {x["id"]: x for x in flatten_graph(g, [])["nodes"]}
+    assert n["p:1"]["icon"] == "" and n["p:1"]["mainstat"] == "Notes"
+    assert n["r/1.2.3.4"]["icon"] == "cloud" and n["r/1.2.3.4"]["title"] == "gitlab.example.net"
+    assert n["r/1.2.3.4"]["subtitle"] == "remote host · 1 link"
+    assert n["f:/Users/<user>/a.txt"]["icon"] == "file-alt" and n["f:/Users/<user>/a.txt"]["title"] == "a.txt"
+    assert n["u:501"]["icon"] == "user"
+    assert len({n[k]["color"] for k in n}) == 4
