@@ -81,7 +81,8 @@ so it survives the app's crash.
   and reports workload started, new tool, inference: detections, `scope: "system"`, never investigated. argv is read
   on the Mac only to name a tool and never sent; non-catalog names are keyed hashes unless `--process-names plain`.
   Exec events from `eslogger` (root + Full Disk Access), else 250 ms tree polling. Shared-CDN providers never
-  classify alone. Caps: 30 started / 60 tools / 60 inferences per minute.
+  classify alone. Caps: 30 started / 60 tools / 60 inferences per minute. In the asset graph, workload processes
+  carry their loaded libraries/modules as names only (never paths), ML first, <= 80; renamed with a pseudonymized app.
 
 ## Skills (`.claude/skills/`)
 - `/build-test` after any change and before reporting done; `/add-actor` for a new sensor actor; `/add-event` for a

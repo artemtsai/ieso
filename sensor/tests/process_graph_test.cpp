@@ -149,6 +149,37 @@ TEST(ProcessGraph, Json) {
   EXPECT_NE(json.find(R"("truncated":0)"), std::string::npos);
 }
 
+/// AI workload fields (FR-24) survive the JSON round trip, and a process rename reaches them too.
+TEST(ProcessGraph, AiFieldsAndRename) {
+  ProcessGraph g;
+  ASSERT_EQ(build_process_graph({P(1, 0, "launchd"), P(2, 1, "AcmeBot"), P(3, 2, "git")}, GraphOptions{}, g),
+            SRESULT::Ok);
+  for (auto& n : g.nodes) {
+    if (n.pid == 2) {
+      n.ai = "AcmeBot";
+      n.ai_role = "app";
+      n.modules = {"python:torch", "AcmeBot.framework"};
+    }
+    if (n.pid == 3) {
+      n.ai = "AcmeBot";
+      n.ai_role = "member";
+    }
+  }
+  std::string json;
+  ASSERT_EQ(process_graph_json(g, 1, json), SRESULT::Ok);
+  EXPECT_NE(json.find(R"("ai":"AcmeBot","air":"app","mods":["python:torch","AcmeBot.framework"])"), std::string::npos)
+      << json;
+  EXPECT_EQ(json.find(R"("name":"launchd","pid":1,"uid":501,"ai")"), std::string::npos) << "only AI processes";
+  std::string renamed;
+  ASSERT_EQ(graph_rename_processes(json, {"AcmeBot"}, {"proc-1f2e"}, renamed), SRESULT::Ok);
+  EXPECT_EQ(renamed.find("AcmeBot"), std::string::npos) << renamed;
+  EXPECT_NE(renamed.find(R"("ai":"proc-1f2e","air":"app","mods":["python:torch","proc-1f2e.framework"])"),
+            std::string::npos)
+      << renamed;
+  EXPECT_NE(renamed.find(R"("name":"git","pid":3,"uid":501,"ai":"proc-1f2e","air":"member")"), std::string::npos)
+      << "a member's workload name is renamed too";
+}
+
 /// Shared-file edges need two different programs; bundle contents and one app's own helpers are noise.
 TEST(ProcessGraph, FileNoise) {
   auto a = P(10, 1, "Google Chrome");

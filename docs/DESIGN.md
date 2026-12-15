@@ -392,6 +392,11 @@ portable builder (`ieso/core/process_graph.hpp`) turns that into a graph.
     with edge colors per kind and nodes in red when that process had an incident in the 15 minutes before.
   - Filters: `kinds`, `process` (a node and its neighbors) and `hide_parent`. Names and the endpoint match
     case-insensitively, and so does the Detections filter a node link opens.
+  - `detection=<incident id>` shows everyone one detection involves, at its own moment and endpoint: its process
+    (by pid), for AI detections the workload root and every process under it, for a watched file the file. Their
+    direct neighbours and owners come with them, over every edge kind; the other filters are ignored. The snapshot
+    is the first one after the detection, or the one before when the process is gone (a crash). Each **Detections**
+    row links here from its Process cell.
 - **Grafana.** The **Ieso - asset graph** dashboard reads the API through the Infinity data source. Its time range
   picks the snapshot, so you can go back to the moment of an incident. To scroll through time, a **step bar**
   (−10 min, previous, next, +10 min, latest) and a **timeline** (processes, links and incidents per snapshot; click
@@ -447,6 +452,12 @@ processes: which processes are AI, which tools they use, and when they run an in
 - **Cost and caps.** Idle: a 5 s sweep (new pids only; code signatures cached per path) and nettop every 30 s
   (~0.1 s CPU). Active: tree polling, GPU every 2 s, nettop every 10 s. At most 30 started, 60 tools and 60
   inferences per minute. Not investigated: `scope: "system"` keeps them out of the investigator and the LLM.
+- **In the asset graph** (with `--process-graph`): the Process Graph actor learns the roots from
+  `AiWorkloadStarted` on the bus and marks each root and its descendants. Their node menus show *AI workload*
+  ("Claude Code (agent)", "member of Claude Code") and *Libraries / modules*: what each one has loaded, from the
+  same region walk, named without paths (`python:torch`, `node:@anthropic-ai/sdk`, `Electron Framework.framework`,
+  `libggml.dylib`, `model:x.gguf`), ML first, at most 80. At most 16 walks per snapshot, cached 5 min per process.
+  System libraries in the dyld shared cache don't appear. A module named after a pseudonymized app is renamed with it.
 - **Limits.** Without TLS SNI (a Network Extension) an API is recognised by address, so a CDN-fronted host can be
   missed or, rarely, matched by a neighbour; short-lived connections between nettop passes are missed. Inference
   inside a browser tab is the browser's traffic. Polling misses tools shorter than ~250 ms.

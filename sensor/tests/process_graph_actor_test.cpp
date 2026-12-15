@@ -8,8 +8,13 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <fstream>
+#include <thread>
 
+#include "ieso/core/runtime.hpp"
+#include "ieso/macos/proc_info.hpp"
+#include "ieso/macos/proc_inspect.hpp"
 #include "ieso/macos/subprocess.hpp"
 #include "process_graph/process_graph.hpp"
 #include "test_util.hpp"
@@ -139,4 +144,61 @@ TEST(ProcessGraphActor, ResourceMetrics) {
   EXPECT_GE(node->metrics.disk_write_bps, 0);
   EXPECT_GE(node->metrics.net_in_bps, 0);   // no sockets: absent from nettop, 0 B/s
   EXPECT_GE(node->metrics.net_out_bps, 0);
+}
+
+/// AI workloads (FR-24): after AiWorkloadStarted, the root and its descendants are marked in the snapshot, with the
+/// modules each has loaded (a Perl child loading the POSIX XS bundle).
+TEST(ProcessGraphActor, AiWorkloadModules) {
+  std::unique_ptr<Subprocess> root;
+  ASSERT_EQ(Subprocess::Spawn({"/bin/bash", "-c", "/usr/bin/perl -MPOSIX -e 'sleep 8' & wait"}, root), SRESULT::Ok);
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));  // perl has loaded POSIX.bundle
+  std::vector<pid_t> kids;
+  ASSERT_EQ(child_pids(getpid(), kids), SRESULT::Ok);
+  pid_t sh_pid = 0;
+  for (const pid_t k : kids) {
+    std::string path;
+    if (HS_SUCCEEDED(pid_path(k, path)) && path == "/bin/bash") sh_pid = k;
+  }
+  ASSERT_NE(sh_pid, 0);
+  Rig rig;
+  SystemClock clock;
+  Runtime rt{rig.bus};
+  auto snaps = std::make_shared<Collector<ProcessGraphSnapshot>>("snaps");
+  ProcessGraphOptions o;
+  o.first = std::chrono::milliseconds(1200);  // the AiWorkloadStarted below arrives first
+  o.energy_impact = false;
+  auto actor = std::make_shared<ProcessGraphActor>(rig.bus, rig.factory, clock, o);
+  ASSERT_EQ(rt.add(snaps), SRESULT::Ok);
+  ASSERT_EQ(rt.add(actor), SRESULT::Ok);
+  ASSERT_EQ(rt.start(), SRESULT::Ok);
+  std::shared_ptr<AiWorkloadStarted> ev;
+  ASSERT_EQ(rig.factory.make<AiWorkloadStarted>(ev), SRESULT::Ok);
+  ev->pid = sh_pid;
+  ev->process = "bash";
+  ev->product = "Test Agent";
+  ev->category = "agent";
+  ASSERT_EQ(rig.bus.post(std::move(ev)), SRESULT::Ok);
+  for (int i = 0; i < 100 && count_of(*snaps) == 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  std::vector<std::shared_ptr<const ProcessGraphSnapshot>> got;
+  ASSERT_EQ(snaps->received(got), SRESULT::Ok);
+  ASSERT_FALSE(got.empty());
+  std::vector<GraphNode> procs;
+  ASSERT_EQ(graph_nodes_of_kind(got.front()->graph, "process", procs), SRESULT::Ok);
+  const GraphNode* sh = nullptr;
+  const GraphNode* perl = nullptr;
+  for (const auto& n : procs) {
+    if (n.pid == sh_pid) sh = &n;
+    if (n.name == "perl" && !n.ai.empty()) perl = &n;
+  }
+  ASSERT_NE(sh, nullptr);
+  ASSERT_NE(perl, nullptr) << "the root's child is a member";
+  EXPECT_EQ(sh->ai, "Test Agent");
+  EXPECT_EQ(sh->ai_role, "agent");
+  EXPECT_EQ(perl->ai_role, "member");
+  EXPECT_NE(std::find(perl->modules.begin(), perl->modules.end(), "POSIX.bundle"), perl->modules.end())
+      << ::testing::PrintToString(perl->modules);
+  for (const auto& n : procs) {
+    if (n.ai.empty()) EXPECT_TRUE(n.modules.empty()) << n.name << ": only AI processes";
+  }
+  (void)rt.stop();  // before the Subprocess goes
 }

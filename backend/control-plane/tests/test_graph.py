@@ -322,3 +322,89 @@ def test_filters_ignore_case():
     assert hot["p:1"] == "yes" and hot["p:2"] == "no"
     assert match_graph_endpoint("EP-Demo", ["ep-demo", "ep-other"]) == ("ep-demo", "")
     assert match_graph_endpoint("EP-D.*", ["ep-demo", "ep-other"]) == ("ep-demo", "")
+
+
+def test_ai_workload_nodes():
+    """FR-24: AI workload processes show their workload and loaded modules in the node menu; others show nothing."""
+    g = {"ts": 1, "nodes": [
+        {"id": "p:1", "kind": "process", "name": "claude", "pid": 1, "uid": 501, "ai": "Claude Code", "air": "agent",
+         "mods": ["node:@anthropic-ai/sdk", "libggml.dylib", "+40 more"]},
+        {"id": "p:2", "kind": "process", "name": "git", "pid": 2, "uid": 501, "ai": "Claude Code", "air": "member"},
+        {"id": "p:3", "kind": "process", "name": "Finder", "pid": 3, "uid": 501}],
+        "edges": [{"source": "p:1", "target": "p:2", "kind": "parent", "label": "", "count": 1},
+                  {"source": "p:3", "target": "p:1", "kind": "unix", "label": "", "count": 1}]}
+    n = {x["id"]: x for x in flatten_graph(g, [])["nodes"]}
+    assert n["p:1"]["detail__ai"] == "Claude Code (agent)"
+    assert n["p:1"]["detail__modules"] == "42 loaded"
+    assert n["p:1"]["detail__modules_01"] == "node:@anthropic-ai/sdk, libggml.dylib, +40 more"
+    assert n["p:1"]["detail__modules_02"] == ""
+    assert n["p:2"]["detail__ai"] == "member of Claude Code" and n["p:2"]["detail__modules"] == "none readable"
+    assert n["p:3"]["detail__ai"] == "" and n["p:3"]["detail__modules"] == ""
+
+
+def test_ai_modules_short_lines():
+    """Many modules fold into at most 12 lines of <= 48 characters (plus the "+N more" tail), so the menu stays narrow."""
+    mods = [f"python:package_{i:03d}" for i in range(80)]
+    n = {x["id"]: x for x in flatten_graph({"ts": 1, "nodes": [
+        {"id": "p:1", "kind": "process", "name": "python3", "pid": 1, "uid": 501, "ai": "python3", "air": "runtime",
+         "mods": mods + ["+25 more"]}, {"id": "p:2", "kind": "process", "name": "zsh", "pid": 2, "uid": 501}],
+        "edges": [{"source": "p:1", "target": "p:2", "kind": "parent", "label": "", "count": 1}]}, [])["nodes"]}
+    rows = [n["p:1"][f"detail__modules_{k:02d}"] for k in range(1, 13)]
+    assert n["p:1"]["detail__modules"] == "105 loaded"
+    assert all(rows) and all(len(r) <= 48 for r in rows[:-1]) and rows[-1].endswith("+81 more")
+
+
+def _detection_graph(tmp_path):
+    client = TestClient(create_app(Index(str(tmp_path / "i.db")), MemoryStore()))
+    hdr = {"X-Client-CN": "ep-demo", "X-Client-Org": "tenant-demo"}
+    t = int(datetime(2026, 12, 15, 10, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    g = {"ts": t + 30_000, "nodes": [
+        {"id": "p:1", "kind": "process", "name": "launchd", "pid": 1, "uid": 0},
+        {"id": "p:10", "kind": "process", "name": "claude", "pid": 10, "uid": 501, "ai": "Claude Code", "air": "agent"},
+        {"id": "p:11", "kind": "process", "name": "zsh", "pid": 11, "uid": 501, "ai": "Claude Code", "air": "member"},
+        {"id": "p:12", "kind": "process", "name": "git", "pid": 12, "uid": 501, "ai": "Claude Code", "air": "member"},
+        {"id": "p:20", "kind": "process", "name": "Finder", "pid": 20, "uid": 501},
+        {"id": "p:30", "kind": "process", "name": "Safari", "pid": 30, "uid": 501},
+        {"id": "r/160.79.104.10", "kind": "remote", "name": "160.79.104.10"},
+        {"id": "u:501", "kind": "user", "name": "user-abc", "uid": 501}],
+        "edges": [{"source": "p:1", "target": "p:10", "kind": "parent", "label": "", "count": 1},
+                  {"source": "p:10", "target": "p:11", "kind": "parent", "label": "", "count": 1},
+                  {"source": "p:11", "target": "p:12", "kind": "parent", "label": "", "count": 1},
+                  {"source": "p:10", "target": "r/160.79.104.10", "kind": "network", "label": ":443", "count": 1},
+                  {"source": "p:20", "target": "p:30", "kind": "unix", "label": "", "count": 1}]}
+    assert client.post("/v1/graph", headers=hdr, json={
+        "specversion": "1.0", "id": "g1", "source": "ieso://endpoint/ep-demo", "type": "com.ieso.ProcessGraphSnapshot",
+        "data": {"graph": json.dumps(g)}}).status_code == 200
+    iso = "2026-12-15T10:00:00.000Z"
+    client.post("/v1/events", headers=hdr, json=[
+        {"specversion": "1.0", "id": "tool-1", "source": "ieso://endpoint/ep-demo", "type": "com.ieso.AiToolUsed",
+         "time": iso, "data": {"scope": "system", "workload_id": "ai-10-123", "workload": "Claude Code", "tool": "git",
+                               "pid": 12}},
+        {"specversion": "1.0", "id": "file-1", "source": "ieso://endpoint/ep-demo", "type": "com.ieso.FileAccessObserved",
+         "time": iso, "data": {"path": "/Users/<user>/Secrets/plan.txt", "operation": "read", "process": "Finder",
+                               "pid": 20}}])
+    return client
+
+
+def test_detection_shows_everyone_involved(tmp_path):
+    """A Detections row opens the graph of its detection: an AI tool shows the whole workload (root and every process
+    under it) with its neighbours and owner, whatever the dashboard's endpoint, time and filters."""
+    client = _detection_graph(tmp_path)
+    nodes = {n["id"]: n for n in client.get("/v1/admin/graph", params={
+        "endpoint": "$__all", "at": 1, "kinds": "unix", "detection": "tool-1", "table": "nodes"}).json()}
+    assert {"p:10", "p:11", "p:12", "r/160.79.104.10", "u:501", "p:1"} <= set(nodes)
+    assert "p:20" not in nodes and "p:30" not in nodes
+    assert nodes["p:12"]["secondarystat"].startswith("INCIDENT")
+    assert nodes["p:12"]["link_detection"] == "tool-1"
+
+
+def test_detection_watched_file(tmp_path):
+    """A watched-file detection shows the file, linked to the process that touched it, and that process's peers."""
+    client = _detection_graph(tmp_path)
+    flat = client.get("/v1/admin/graph", params={"endpoint": "ep-demo", "detection": "file-1"}).json()
+    ids = {n["id"] for n in flat["nodes"]}
+    assert {"p:20", "p:30", "f:/Users/<user>/Secrets/plan.txt"} <= ids and "p:10" not in ids
+    assert {"source": "p:20", "target": "f:/Users/<user>/Secrets/plan.txt"} in \
+        [{"source": e["source"], "target": e["target"]} for e in flat["edges"]]
+    missing = client.get("/v1/admin/graph", params={"endpoint": "ep-demo", "detection": "nope", "table": "nodes"}).json()
+    assert missing[0]["title"] == "no such detection"

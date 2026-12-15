@@ -132,6 +132,21 @@ SRESULT classify_ai(const AiCatalog& cat, const ProcFacts& p, std::int64_t gpu_s
 SRESULT ai_tool_name(const AiCatalog& cat, const std::string& path, const std::vector<std::string>& argv,
                      std::string& tool, std::string& kind);
 
+/**
+ * @brief Names the libraries and modules a process has loaded, for the asset graph's node menu (FR-24).
+ * @param[in] cat Catalog (its ML library markers come first in @p out).
+ * @param[in] exe The process's own executable (left out).
+ * @param[in] images Mapped file paths (loaded_images).
+ * @param[in] max Most names to keep; when more, the last entry is "+N more".
+ * @param[out] out Names: Python packages ("python:torch"), Node packages ("node:@scope/pkg"), frameworks
+ *             ("Foo.framework"), other libraries by basename ("libggml.dylib") and model files ("model:x.gguf").
+ *             ML libraries first, then by name, without duplicates.
+ * @return SRESULT::Ok.
+ * @note Never a full path: home folders and user names stay on the Mac. Fonts, data and resource files are skipped.
+ */
+SRESULT ai_module_names(const AiCatalog& cat, const std::string& exe, const std::vector<std::string>& images,
+                        std::size_t max, std::vector<std::string>& out);
+
 /// @brief One TCP connection from `nettop -m tcp` (lifetime byte totals).
 struct NetConn {
   std::int64_t pid = 0;       ///< Owning process.

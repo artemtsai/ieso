@@ -5,6 +5,7 @@
 #include "ieso/core/process_graph.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <map>
 #include <set>
 
@@ -128,7 +129,7 @@ SRESULT build_process_graph(const std::vector<ProcRecord>& procs, const GraphOpt
         continue;
       }
       const std::string rid = "r/" + s.raddr;  // "/" (not ":") so the redactor hashes the IP inside the id too
-      if (extra.count(rid) == 0) extra.emplace(rid, GraphNode{rid, "remote", s.raddr, 0, -1, {}});
+      if (extra.count(rid) == 0) extra.emplace(rid, GraphNode{rid, "remote", s.raddr, 0, -1, {}, "", "", {}});
       HS_RETURN_IF_FAILED(es.add(me, rid, "network", ":" + std::to_string(s.rport), false));
     }
     for (const auto& pp : p.pipes) {
@@ -147,7 +148,7 @@ SRESULT build_process_graph(const std::vector<ProcRecord>& procs, const GraphOpt
     for (const std::int64_t pid : holders) programs.insert(program[pid]);
     if (programs.size() < 2) continue;  // one program's own processes: not an interaction worth a node
     const std::string fid = "f:" + path;
-    extra.emplace(fid, GraphNode{fid, "file", path, 0, -1, {}});
+    extra.emplace(fid, GraphNode{fid, "file", path, 0, -1, {}, "", "", {}});
     for (const std::int64_t pid : holders) {
       std::string pid_node;
       HS_RETURN_IF_FAILED(pid_id(pid, pid_node));
@@ -174,7 +175,7 @@ SRESULT build_process_graph(const std::vector<ProcRecord>& procs, const GraphOpt
     std::string id;
     HS_RETURN_IF_FAILED(pid_id(p.pid, id));
     const auto it = rank.find(id);
-    GraphNode node{id, "process", p.name, p.pid, p.uid, p.metrics};
+    GraphNode node{id, "process", p.name, p.pid, p.uid, p.metrics, "", "", {}};
     cand.emplace_back(it == rank.end() ? kNoEdge : it->second, std::move(node));
   }
   for (const auto& [id, n] : extra) {
@@ -242,6 +243,18 @@ SRESULT process_graph_json(const ProcessGraph& g, std::int64_t ts_ms, std::strin
         HS_RETURN_IF_FAILED(w.key(k));
         HS_RETURN_IF_FAILED(w.value(v));
       }
+      if (!n.ai.empty()) {  // FR-24: only processes of an AI workload
+        HS_RETURN_IF_FAILED(w.key("ai"));
+        HS_RETURN_IF_FAILED(w.value(std::string_view(n.ai)));
+        HS_RETURN_IF_FAILED(w.key("air"));
+        HS_RETURN_IF_FAILED(w.value(std::string_view(n.ai_role)));
+      }
+      if (!n.modules.empty()) {
+        HS_RETURN_IF_FAILED(w.key("mods"));
+        HS_RETURN_IF_FAILED(w.begin_array());
+        for (const auto& mod : n.modules) HS_RETURN_IF_FAILED(w.value(std::string_view(mod)));
+        HS_RETURN_IF_FAILED(w.end_array());
+      }
     } else if (n.kind == "user") {  // the PII filter tells people from system accounts by uid
       HS_RETURN_IF_FAILED(w.key("uid"));
       HS_RETURN_IF_FAILED(w.value(n.uid));
@@ -306,6 +319,17 @@ SRESULT parse_graph(const std::string& json, ProcessGraph& g, std::int64_t& ts) 
     (void)v->get_int("gpu", node.metrics.gpu_centi);
     (void)v->get_int("pw", node.metrics.power_mw);
     (void)v->get_int("ei", node.metrics.energy_impact_centi);
+    (void)v->get_string("ai", node.ai);
+    (void)v->get_string("air", node.ai_role);
+    std::shared_ptr<const JsonValue> mods;
+    std::size_t nm = 0;
+    if (HS_SUCCEEDED(v->get("mods", mods)) && HS_SUCCEEDED(mods->size(nm))) {
+      for (std::size_t k = 0; k < nm; ++k) {
+        std::shared_ptr<const JsonValue> m;
+        std::string text;
+        if (HS_SUCCEEDED(mods->at(k, m)) && HS_SUCCEEDED(m->as_string(text))) node.modules.push_back(std::move(text));
+      }
+    }
     g.nodes.push_back(std::move(node));
   }
   HS_RETURN_IF_FAILED(edges->size(n));
@@ -398,7 +422,9 @@ SRESULT graph_process_names(const std::string& json, std::vector<std::string>& o
   HS_RETURN_IF_FAILED(parse_graph(json, g, ts));
   std::set<std::string> names;
   for (const auto& n : g.nodes) {
-    if (n.kind == "process") names.insert(n.name);
+    if (n.kind != "process") continue;
+    names.insert(n.name);
+    if (!n.ai.empty()) names.insert(n.ai);  // FR-24: the workload's name, even when its root is not in the graph
   }
   out.assign(names.begin(), names.end());
   return SRESULT::Ok;
@@ -429,8 +455,20 @@ SRESULT graph_rename_nodes(const std::string& json, const std::string& kind, con
   std::map<std::string, std::string> map;
   for (std::size_t i = 0; i < from.size(); ++i) map[from[i]] = to[i];
   for (auto& n : g.nodes) {
-    const auto it = n.kind == kind ? map.find(n.name) : map.end();
-    if (it != map.end()) n.name = it->second;
+    if (n.kind != kind) continue;
+    const auto own = map.find(n.name);
+    const auto work = map.find(n.ai);  // a non-catalog workload is named after its root process
+    for (const auto& it : {own, work}) {
+      if (it == map.end() || it->first.empty()) continue;
+      const std::string& old_name = it->first;
+      for (auto& m : n.modules) {  // a module named after the app ("AcmeApp.framework"), not "sharp" for "sh"
+        const bool starts = m.compare(0, old_name.size(), old_name) == 0 &&
+                            (m.size() == old_name.size() || !std::isalnum(static_cast<unsigned char>(m[old_name.size()])));
+        if (starts) m.replace(0, old_name.size(), it->second);
+      }
+    }
+    if (work != map.end()) n.ai = work->second;
+    if (own != map.end()) n.name = own->second;
   }
   return process_graph_json(g, ts, out);
 }

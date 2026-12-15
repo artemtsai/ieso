@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cctype>
 #include <memory>
+#include <set>
 
 #include "ieso/core/json_reader.hpp"
 
@@ -460,6 +461,110 @@ SRESULT ai_tool_name(const AiCatalog& cat, const std::string& path, const std::v
   }
   tool = base;
   kind = path.find(".app/Contents/") != std::string::npos ? "app" : "cli";
+  return SRESULT::Ok;
+}
+
+namespace {
+
+/// @brief The path segment after @p marker ("" when absent). @param[in] path Path. @param[in] marker "/x/".
+/// @param[out] out Segment. @return SRESULT::Ok.
+SRESULT segment_after(const std::string& path, std::string_view marker, std::string& out) {
+  out.clear();
+  const auto at = path.rfind(marker);
+  if (at == std::string::npos) return SRESULT::Ok;
+  const auto start = at + marker.size();
+  const auto end = path.find('/', start);
+  out = path.substr(start, end == std::string::npos ? std::string::npos : end - start);
+  return SRESULT::Ok;
+}
+
+/// @brief One image's module name ("" = not a library or model: skipped).
+/// @param[in] path Image path. @param[out] out Name. @return SRESULT::Ok.
+SRESULT module_name(const std::string& path, std::string& out) {
+  out.clear();
+  const std::string low = lower(path);
+  const std::string base = basename_of(path);
+  static constexpr std::string_view kModelExt[] = {".gguf", ".ggml", ".safetensors", ".onnx", ".pt", ".pth",
+                                                   ".tflite", ".mlmodel"};
+  static constexpr std::string_view kModelDir[] = {".mlmodelc/", ".mlpackage/"};
+  for (const auto dir : kModelDir) {
+    const auto at = low.find(dir);
+    if (at == std::string::npos) continue;
+    const auto start = path.rfind('/', at);
+    out = "model:" + path.substr(start == std::string::npos ? 0 : start + 1, at + dir.size() - 1 - (start + 1));
+    return SRESULT::Ok;
+  }
+  for (const auto ext : kModelExt) {
+    if (low.size() > ext.size() && low.compare(low.size() - ext.size(), ext.size(), ext) == 0) {
+      out = "model:" + base;
+      return SRESULT::Ok;
+    }
+  }
+  std::string seg;
+  for (const std::string_view m : {std::string_view("/site-packages/"), std::string_view("/dist-packages/"),
+                                   std::string_view("/lib-dynload/")}) {
+    HS_RETURN_IF_FAILED(segment_after(path, m, seg));
+    if (seg.empty()) continue;
+    const auto dot = seg.find('.');  // "_ssl.cpython-312-darwin.so" -> "_ssl"
+    if (dot != std::string::npos && dot > 0) seg.resize(dot);
+    out = "python:" + seg;
+    return SRESULT::Ok;
+  }
+  HS_RETURN_IF_FAILED(segment_after(path, "/node_modules/", seg));
+  if (!seg.empty()) {
+    if (seg[0] == '@') {  // "@scope/pkg"
+      std::string pkg;
+      HS_RETURN_IF_FAILED(segment_after(path, "/node_modules/" + seg + "/", pkg));
+      if (!pkg.empty()) seg += "/" + pkg;
+    }
+    out = "node:" + seg;
+    return SRESULT::Ok;
+  }
+  const auto fw = low.rfind(".framework/");
+  if (fw != std::string::npos) {
+    const auto start = path.rfind('/', fw);
+    out = path.substr(start == std::string::npos ? 0 : start + 1,
+                      fw + std::string_view(".framework").size() - (start == std::string::npos ? 0 : start + 1));
+    return SRESULT::Ok;
+  }
+  for (const std::string_view ext : {std::string_view(".dylib"), std::string_view(".so"), std::string_view(".node"),
+                                     std::string_view(".bundle")}) {  // .bundle: Perl XS, plug-ins
+    if (low.size() > ext.size() && low.compare(low.size() - ext.size(), ext.size(), ext) == 0) {
+      out = base;
+      return SRESULT::Ok;
+    }
+  }
+  return SRESULT::Ok;  // fonts, data, resources
+}
+
+}  // namespace
+
+SRESULT ai_module_names(const AiCatalog& cat, const std::string& exe, const std::vector<std::string>& images,
+                        std::size_t max, std::vector<std::string>& out) {
+  out.clear();
+  std::set<std::string> ml;
+  std::set<std::string> rest;
+  for (const auto& path : images) {
+    if (path == exe) continue;
+    std::string name;
+    HS_RETURN_IF_FAILED(module_name(path, name));
+    if (name.empty()) continue;
+    const bool is_ml = std::any_of(cat.libs.begin(), cat.libs.end(),
+                                   [&](const AiLibMarker& m) { return contains_ci(path, m.part); }) ||
+                       name.rfind("model:", 0) == 0;
+    (is_ml ? ml : rest).insert(std::move(name));
+  }
+  for (const auto& n : ml) rest.erase(n);  // a module seen through an ML and a plain path: listed as ML
+  const std::size_t total = ml.size() + rest.size();
+  for (const auto* group : {&ml, &rest}) {
+    for (const auto& n : *group) {
+      if (out.size() >= max) break;
+      out.push_back(n);
+    }
+  }
+  if (total > out.size() && max > 0) {
+    out.back() = "+" + std::to_string(total - out.size() + 1) + " more";
+  }
   return SRESULT::Ok;
 }
 

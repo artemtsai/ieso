@@ -13,10 +13,14 @@
 #include "ieso/core/trace.hpp"
 #include "ieso/macos/proc_fds.hpp"
 #include "ieso/macos/proc_info.hpp"
+#include "ieso/macos/proc_inspect.hpp"
 
 namespace ieso::macos {
 namespace {
 constexpr std::string_view kComponent = "graph";
+constexpr std::int64_t kModulesRefreshMs = 5 * 60 * 1000;  ///< Modules re-read after this.
+constexpr int kMaxAncestry = 64;                            ///< Parent-chain steps to an AI root.
+constexpr std::size_t kMaxAiRoots = 256;                    ///< Roots remembered.
 }  // namespace
 
 ProcessGraphActor::ProcessGraphActor(EventBus& bus, EventFactory& factory, const IClock& clock, ProcessGraphOptions opts)
@@ -27,6 +31,8 @@ SRESULT ProcessGraphActor::on_start(ActorContext& ctx) {
   HS_RETURN_IF_FAILED(clock_.now_steady(now));
   next_ms_ = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count() + opts_.first.count();
   if (opts_.resolve_hosts) HS_RETURN_IF_FAILED(ReverseDns::Create(opts_.dns_cache, dns_));
+  HS_RETURN_IF_FAILED(AiCatalog::Default(ai_catalog_));
+  HS_RETURN_IF_FAILED(subscribe<AiWorkloadStarted>(ctx.bus, [this](const auto& e) { return on_ai(*e); }));
   if (opts_.energy_impact) {
     const SRESULT e = EnergySampler::Create(opts_.period, std::min(opts_.period / 2, std::chrono::milliseconds(5000)),
                                             energy_);
@@ -42,6 +48,58 @@ SRESULT ProcessGraphActor::on_start(ActorContext& ctx) {
 SRESULT ProcessGraphActor::on_stop() {
   dns_.reset();
   energy_.reset();
+  return SRESULT::Ok;
+}
+
+SRESULT ProcessGraphActor::on_ai(const AiWorkloadStarted& e) {
+  if (ai_roots_.size() >= kMaxAiRoots && ai_roots_.count(e.pid) == 0) return SRESULT::Ok;  // pruned each pass
+  ai_roots_[e.pid] = AiRoot{e.process, e.product, e.category};
+  return SRESULT::Ok;
+}
+
+SRESULT ProcessGraphActor::mark_ai(const std::vector<ProcRecord>& procs, std::int64_t now_ms, ProcessGraph& g) {
+  std::map<std::int64_t, const ProcRecord*> by_pid;
+  for (const auto& p : procs) by_pid[p.pid] = &p;
+  for (auto r = ai_roots_.begin(); r != ai_roots_.end();) {  // gone, or the pid now runs another program
+    const auto p = by_pid.find(r->first);
+    r = p == by_pid.end() || p->second->name != r->second.process ? ai_roots_.erase(r) : std::next(r);
+  }
+  std::map<std::int64_t, Modules> kept;
+  std::size_t walks = 0;
+  for (auto& n : g.nodes) {
+    if (n.kind != "process" || ai_roots_.empty()) continue;
+    std::int64_t up = n.pid;
+    for (int depth = 0; depth < kMaxAncestry && up > 1; ++depth) {  // bounded walk up the parent chain
+      const auto root = ai_roots_.find(up);
+      if (root != ai_roots_.end()) {
+        n.ai = root->second.product;
+        n.ai_role = up == n.pid ? root->second.category : "member";
+        break;
+      }
+      const auto p = by_pid.find(up);
+      if (p == by_pid.end()) break;
+      up = p->second->ppid;
+    }
+    if (n.ai.empty()) continue;
+    std::string path;
+    if (HS_FAILED(pid_path(static_cast<pid_t>(n.pid), path))) continue;  // exited since the pass read it
+    auto cached = modules_.find(n.pid);
+    const bool fresh = cached != modules_.end() && cached->second.path == path &&
+                       now_ms - cached->second.read_ms < kModulesRefreshMs;
+    if (!fresh && walks < opts_.ai_module_walks) {
+      ++walks;
+      std::vector<std::string> images;
+      Modules m{path, now_ms, {}};
+      if (HS_SUCCEEDED(loaded_images(static_cast<pid_t>(n.pid), images))) {
+        HS_RETURN_IF_FAILED(ai_module_names(ai_catalog_, path, images, opts_.ai_modules_max, m.names));
+      }
+      cached = modules_.insert_or_assign(n.pid, std::move(m)).first;
+    }
+    if (cached == modules_.end() || cached->second.path != path) continue;  // not read yet: a later pass
+    n.modules = cached->second.names;
+    kept.emplace(n.pid, cached->second);
+  }
+  modules_ = std::move(kept);  // processes no longer in a workload, or gone, drop out
   return SRESULT::Ok;
 }
 
@@ -140,6 +198,7 @@ SRESULT ProcessGraphActor::snapshot(ProcessGraph& out) {
   prev_ = std::move(seen);  // exited pids drop out
   ProcessGraph g;
   HS_RETURN_IF_FAILED(build_process_graph(procs, opts_.graph, g));
+  HS_RETURN_IF_FAILED(mark_ai(procs, now_ms, g));
   // One node per account that owns a process; the control plane draws the owner edges. A handful of nodes, so
   // outside the cap. Names of people's accounts are pseudonymized by the PII filter (FR-18).
   std::set<std::int64_t> uids;
@@ -156,7 +215,7 @@ SRESULT ProcessGraphActor::snapshot(ProcessGraph& out) {
   for (const std::int64_t uid : uids) {
     std::string name;
     if (HS_FAILED(user_name(uid, name))) name = "uid " + std::to_string(uid);
-    g.nodes.push_back(GraphNode{"u:" + std::to_string(uid), "user", name, 0, uid, {}});
+    g.nodes.push_back(GraphNode{"u:" + std::to_string(uid), "user", name, 0, uid, {}, "", "", {}});
   }
   std::chrono::system_clock::time_point wall;
   HS_RETURN_IF_FAILED(clock_.now_system(wall));

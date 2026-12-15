@@ -182,6 +182,7 @@ def _summary(kind: str, data: dict) -> str:
 GRAPH_RETENTION_MS = 24 * 3600 * 1000
 GRAPH_MAX_BYTES = 2 * 1024 * 1024
 GRAPH_INCIDENT_WINDOW_MS = 15 * 60 * 1000
+GRAPH_PERIOD_MS = 60 * 1000  # the sensor's snapshot cadence
 EDGE_COLORS = {"parent": "#8E8E8E", "unix": "#A352CC", "pipe": "#5794F2", "loopback": "#2EC4B6",
                "network": "#FF9830", "file": "#73BF69", "owner": "#FADE2A"}
 NODE_COLORS = {"process": "#5794F2", "remote": "#FF9830", "file": "#73BF69", "user": "#FADE2A",
@@ -280,6 +281,49 @@ def node_metrics(n: dict, kind: str) -> dict:
             "detail__power": power or "n/a"}
 
 
+MODULE_ROWS = 12      # node-menu lines for loaded modules: Grafana's menu doesn't wrap, so one long line breaks it
+MODULE_ROW_CHARS = 48
+
+
+def node_ai(n: dict, kind: str) -> dict:
+    """Node-menu lines for a process in an AI workload (FR-24): the workload and its role, then the libraries and
+    modules it has loaded (names from the sensor, never paths) as a count and up to MODULE_ROWS short lines.
+    Empty for other nodes; Grafana leaves empty lines out of the menu."""
+    out = {"detail__ai": "", "detail__modules": ""} | {f"detail__modules_{k:02d}": "" for k in range(1, MODULE_ROWS + 1)}
+    if kind != "process" or not n.get("ai"):
+        return out
+    role = str(n.get("air") or "")
+    out["detail__ai"] = f"member of {n['ai']}" if role == "member" else f"{n['ai']} ({role})" if role else str(n["ai"])
+    names, more = [], 0
+    for m in (str(x) for x in (n.get("mods") or []) if x):
+        tail = re.fullmatch(r"\+(\d+) more", m)  # the sensor's cap marker, always last
+        if tail:
+            more = int(tail.group(1))
+        else:
+            names.append(m)
+    if not names:
+        out["detail__modules"] = "none readable"
+        return out
+    out["detail__modules"] = f"{len(names) + more} loaded"
+    rows: list[str] = []
+    for i, name in enumerate(names):
+        if len(rows) == MODULE_ROWS and len(rows[-1]) + len(name) + 2 > MODULE_ROW_CHARS:
+            more += len(names) - i
+            break
+        if rows and len(rows[-1]) + len(name) + 2 <= MODULE_ROW_CHARS:
+            rows[-1] += ", " + name
+        elif len(rows) < MODULE_ROWS:
+            rows.append(name)
+        else:
+            more += len(names) - i
+            break
+    if more:
+        rows[-1] += f", +{more} more"
+    for k, row in enumerate(rows, 1):
+        out[f"detail__modules_{k:02d}"] = row
+    return out
+
+
 def detection_link(inc: Optional[dict], name: str, ts: int) -> dict:
     """Node-menu fields for "open in Detections": a node's latest incident (filter = its id, range around it),
     or, without one, its process name over the day before the snapshot."""
@@ -315,16 +359,64 @@ def node_role(n: dict, kind: str, hot: bool) -> str:
     return "root" if uid == 0 else ("user" if is_person_uid(uid) else "system")
 
 
+MAX_WORKLOAD_NODES = 200  # processes of one AI workload pulled into a detection's view
+
+
+def detection_parties(graph: dict, inc: dict) -> tuple[set, dict, list]:
+    """Everything a detection involves in one snapshot: its process (by pid; by name when it has none); for AI detections
+    (FR-24) the workload's root and every process under it (the root pid is in the workload id, "ai-<pid>-<ms>");
+    for a watched file (FR-19) the file, added with an edge to the process when the snapshot doesn't have it.
+    Returns (seed node ids, extra nodes by id, extra edges)."""
+    d, kind = inc.get("data") or {}, inc.get("kind", "")
+    fold = lambda v: str(v or "").strip().casefold()
+    nodes = {n["id"]: n for n in graph.get("nodes", [])}
+    procs = {i: n for i, n in nodes.items() if n.get("kind") == "process"}
+    pid = int(d.get("pid") or 0)
+    name = fold(d.get("process") or (d.get("workload") if kind == "ai_tool" else ""))
+    seeds = {i for i, n in procs.items() if pid and int(n.get("pid") or 0) == pid}
+    if not pid and name:  # by name only without a pid: a gone pid must not pull in every namesake
+        seeds = {i for i, n in procs.items() if fold(n.get("name")) == name}
+    if kind in AI_KINDS:
+        m = re.fullmatch(r"ai-(\d+)-\d+", str(d.get("workload_id") or ""))
+        root = f"p:{m.group(1)}" if m else ""
+        if root in procs:
+            children: dict[str, list[str]] = {}
+            for e in graph.get("edges", []):
+                if e.get("kind") == "parent":
+                    children.setdefault(e["source"], []).append(e["target"])
+            queue, seen = [root], {root}
+            while queue and len(seen) < MAX_WORKLOAD_NODES:  # iterative, bounded
+                for c in children.get(queue.pop(), []):
+                    if c not in seen and c in procs:
+                        seen.add(c)
+                        queue.append(c)
+            seeds |= seen
+    extra_nodes: dict[str, dict] = {}
+    extra_edges: list[dict] = []
+    if kind == "file_access" and d.get("path"):
+        fid = f"f:{d['path']}"
+        if fid not in nodes:
+            extra_nodes[fid] = {"id": fid, "kind": "file", "name": str(d["path"])}
+        for s in sorted(seeds):
+            extra_edges.append({"source": s, "target": fid, "kind": "file", "label": str(d.get("operation") or ""),
+                                "count": 1})
+        seeds.add(fid)
+    return seeds, extra_nodes, extra_edges
+
+
 def flatten_graph(graph: dict, incidents: list[dict], kinds: Optional[set] = None, focus: str = "",
                   hide_parent: bool = False, resolve_user: Optional[Callable[[str], str]] = None,
-                  people_only: bool = False, user_processes: bool = False, incidents_only: int = 0) -> dict:
+                  people_only: bool = False, user_processes: bool = False, incidents_only: int = 0,
+                  detection: Optional[dict] = None) -> dict:
     """Snapshot -> the two tables Grafana's Node Graph wants (nodes, edges), with the incident overlay and filters.
 
     User nodes (one per account) get an "owner" edge to each process shown that they own, so they never pull
     processes into the view by themselves. people_only: user nodes for people only, not system accounts.
     user_processes: only processes people own; remote hosts and files left without an edge go with them.
     incidents_only: 1 = only processes with an incident in the window (and the edges between them), 2 = those
-    and their direct neighbours. Names (focus, kinds, incident processes) match case-insensitively."""
+    and their direct neighbours. Names (focus, kinds, incident processes) match case-insensitively.
+    detection: one incident; shows everyone it involves (detection_parties) with their direct neighbours and owners,
+    over every edge kind, and the other filters are ignored."""
     nodes = {n["id"]: n for n in graph.get("nodes", [])}
     hot_pids = {int(i["data"].get("pid") or 0) for i in incidents}
     fold = lambda v: str(v or "").strip().casefold()
@@ -345,21 +437,31 @@ def flatten_graph(graph: dict, incidents: list[dict], kinds: Optional[set] = Non
     edges = [e for e in graph.get("edges", []) if (not kinds or e["kind"] in kinds)
              and not (hide_parent and e["kind"] == "parent")
              and e["source"] not in system_procs and e["target"] not in system_procs]
-    if focus:  # a process (by name or pid) and its direct neighbours
-        want = fold(focus)
-        seeds = {i for i, n in nodes.items()
-                 if fold(n.get("name")) == want or str(n.get("pid")) == want or fold(i) == want}
-        edges = [e for e in edges if e["source"] in seeds or e["target"] in seeds]
-    used = {e["source"] for e in edges} | {e["target"] for e in edges}
-    if not hide_parent and not kinds and not focus:
-        used |= {i for i, n in nodes.items() if n.get("kind") == "process" and i not in system_procs}
-    if incidents_only:
-        seeds = hot_ids - system_procs
-        if incidents_only == 1:
-            edges = [e for e in edges if e["source"] in seeds and e["target"] in seeds]
-        else:
+    if detection is not None:
+        seeds, extra_nodes, extra_edges = detection_parties(graph, detection)
+        nodes.update(extra_nodes)
+        hot_ids |= {i for i in seeds if nodes[i].get("kind") == "process"}
+        for i in hot_ids & seeds:
+            latest[i] = detection
+        kinds = None
+        edges = [e for e in list(graph.get("edges", [])) + extra_edges if e["source"] in seeds or e["target"] in seeds]
+        used = seeds | {e["source"] for e in edges} | {e["target"] for e in edges}
+    else:
+        if focus:  # a process (by name or pid) and its direct neighbours
+            want = fold(focus)
+            seeds = {i for i, n in nodes.items()
+                     if fold(n.get("name")) == want or str(n.get("pid")) == want or fold(i) == want}
             edges = [e for e in edges if e["source"] in seeds or e["target"] in seeds]
-        used = (seeds & used if focus else seeds) | {e["source"] for e in edges} | {e["target"] for e in edges}
+        used = {e["source"] for e in edges} | {e["target"] for e in edges}
+        if not hide_parent and not kinds and not focus:
+            used |= {i for i, n in nodes.items() if n.get("kind") == "process" and i not in system_procs}
+        if incidents_only:
+            seeds = hot_ids - system_procs
+            if incidents_only == 1:
+                edges = [e for e in edges if e["source"] in seeds and e["target"] in seeds]
+            else:
+                edges = [e for e in edges if e["source"] in seeds or e["target"] in seeds]
+            used = (seeds & used if focus else seeds) | {e["source"] for e in edges} | {e["target"] for e in edges}
     if not kinds or "owner" in kinds:
         for i in sorted(used):
             n = nodes.get(i)
@@ -398,7 +500,7 @@ def flatten_graph(graph: dict, incidents: list[dict], kinds: Optional[set] = Non
             "color": NODE_COLORS["incident"] if hot else NODE_COLORS.get(kind, "#5794F2"),
             "detail__kind": kind, "detail__uid": str(n.get("uid", "")) if kind in ("process", "user") else "",
             "detail__incident": "yes" if hot else "no",  # one type per column: Grafana's parsers require it
-            **node_metrics(n, kind), **detection_link(latest.get(i), name, ts)})
+            **node_metrics(n, kind), **node_ai(n, kind), **detection_link(latest.get(i), name, ts)})
     out_edges = [{"id": f"e{k}", "source": e["source"], "target": e["target"],
                   "mainstat": e["kind"] + (" " + e["label"] if e.get("label") else "")
                   + (f" x{e['count']}" if int(e.get("count") or 1) > 1 else ""),
@@ -413,7 +515,7 @@ def placeholder_graph(why: str) -> dict:
     node = {"id": "none", "mainstat": "no data", "secondarystat": "", "title": why, "subtitle": "",
             "detail__name": why, "detail__links": 0, "icon": "", "nodeRadius": DEFAULT_NODE_RADIUS,
             "color": "#8E8E8E", "detail__kind": "none", "detail__uid": "", "detail__incident": "no",
-            **node_metrics({}, "none"), **detection_link(None, "", int(time.time() * 1000))}
+            **node_metrics({}, "none"), **node_ai({}, "none"), **detection_link(None, "", int(time.time() * 1000))}
     edge = {"id": "e-none", "source": "none", "target": "none", "mainstat": "", "color": "#8E8E8E",
             "detail__kind": "none"}
     return {"ts": 0, "truncated": 0, "nodes": [node], "edges": [edge]}
@@ -1032,10 +1134,22 @@ def create_app(index: Index, store: BundleStore, signer: Optional[ProbeSigner] =
     @app.get("/v1/admin/graph")
     def admin_graph(endpoint: str, at: int = 0, kinds: str = "", process: str = "", hide_parent: int = 0,
                     table: str = "", people_only: int = 0, user_processes: int = 0, pick: str = "",
-                    incidents_only: int = 0) -> Any:
+                    incidents_only: int = 0, detection: str = "") -> Any:
         at_ms = int(pick) if pick.isdigit() else (at or int(time.time() * 1000))  # pick: a moment from the timeline
+        inc = index.incident(detection.strip()) if detection.strip() and not detection.startswith("$") else None
+        if detection.strip() and not detection.startswith("$") and inc is None:
+            return placeholder_graph("no such detection")[table] if table in ("nodes", "edges") \
+                else {"ts": 0, "truncated": 0, "nodes": [], "edges": []}
+        if inc is not None:  # a detection's own moment and endpoint, whatever the dashboard's range and endpoint
+            endpoint = inc.get("endpoint") or endpoint
+            t = iso_ms(inc.get("time", ""))
+            if not pick.isdigit():
+                at_ms = t + GRAPH_PERIOD_MS + 30_000  # the first snapshot after it
         endpoint, why = match_graph_endpoint(endpoint, index.graph_endpoints())
         graph = index.graph_at(endpoint, at_ms) if endpoint else None
+        if inc is not None and graph is not None and not pick.isdigit() and not detection_parties(graph, inc)[0]:
+            before = index.graph_at(endpoint, iso_ms(inc.get("time", "")))  # gone since (a crash): the one before
+            graph = before or graph
         if graph is None:  # Grafana tables get a placeholder; API clients an honest empty graph
             why = why or "no snapshot at or before this time"
             return placeholder_graph(why)[table] if table in ("nodes", "edges") \
@@ -1046,10 +1160,11 @@ def create_app(index: Index, store: BundleStore, signer: Optional[ProbeSigner] =
         tenant = graph.get("tenant", "")
         flat = flatten_graph(graph, incidents, wanted or None, process if process.strip().lower() not in ("$__all", "all") else "",
                              bool(hide_parent), lambda name: index.resolve_graph_user(tenant, name),
-                             bool(people_only), bool(user_processes), incidents_only)
+                             bool(people_only), bool(user_processes), incidents_only, inc)
         if table in ("nodes", "edges") and not flat["nodes"]:
             flat = placeholder_graph(
-                "no incident in the 15 min before this snapshot" + (" among user processes" if user_processes else "")
+                "this detection's process is in no snapshot around it" if inc is not None
+                else "no incident in the 15 min before this snapshot" + (" among user processes" if user_processes else "")
                 if incidents_only else "nothing matches these filters")
         if table == "edges" and not flat["edges"]:  # an empty edges frame breaks the Node Graph panel too
             nid = flat["nodes"][0]["id"]

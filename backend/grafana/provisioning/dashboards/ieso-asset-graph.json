@@ -181,6 +181,24 @@
         }
       },
       {
+        "name": "detection",
+        "label": "Detection (incident id)",
+        "type": "textbox",
+        "query": "",
+        "current": {
+          "text": "",
+          "value": ""
+        },
+        "description": "Set by a Detections row's link: shows everyone that detection involves at its moment, over every edge kind; the other filters are ignored. Clear it to see the whole graph.",
+        "options": [
+          {
+            "selected": true,
+            "text": "",
+            "value": ""
+          }
+        ]
+      },
+      {
         "name": "at",
         "label": "Graph at",
         "type": "textbox",
@@ -722,6 +740,10 @@
               {
                 "key": "incidents_only",
                 "value": "$incidents_only"
+              },
+              {
+                "key": "detection",
+                "value": "$detection"
               }
             ]
           },
@@ -841,6 +863,76 @@
               "selector": "detail__power",
               "text": "detail__power",
               "type": "string"
+            },
+            {
+              "selector": "detail__ai",
+              "text": "detail__ai",
+              "type": "string"
+            },
+            {
+              "selector": "detail__modules",
+              "text": "detail__modules",
+              "type": "string"
+            },
+            {
+              "selector": "detail__modules_01",
+              "text": "detail__modules_01",
+              "type": "string"
+            },
+            {
+              "selector": "detail__modules_02",
+              "text": "detail__modules_02",
+              "type": "string"
+            },
+            {
+              "selector": "detail__modules_03",
+              "text": "detail__modules_03",
+              "type": "string"
+            },
+            {
+              "selector": "detail__modules_04",
+              "text": "detail__modules_04",
+              "type": "string"
+            },
+            {
+              "selector": "detail__modules_05",
+              "text": "detail__modules_05",
+              "type": "string"
+            },
+            {
+              "selector": "detail__modules_06",
+              "text": "detail__modules_06",
+              "type": "string"
+            },
+            {
+              "selector": "detail__modules_07",
+              "text": "detail__modules_07",
+              "type": "string"
+            },
+            {
+              "selector": "detail__modules_08",
+              "text": "detail__modules_08",
+              "type": "string"
+            },
+            {
+              "selector": "detail__modules_09",
+              "text": "detail__modules_09",
+              "type": "string"
+            },
+            {
+              "selector": "detail__modules_10",
+              "text": "detail__modules_10",
+              "type": "string"
+            },
+            {
+              "selector": "detail__modules_11",
+              "text": "detail__modules_11",
+              "type": "string"
+            },
+            {
+              "selector": "detail__modules_12",
+              "text": "detail__modules_12",
+              "type": "string"
             }
           ]
         },
@@ -897,6 +989,10 @@
               {
                 "key": "incidents_only",
                 "value": "$incidents_only"
+              },
+              {
+                "key": "detection",
+                "value": "$detection"
               }
             ]
           },
@@ -1094,6 +1190,30 @@
                 "value": "Incident"
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "detail__ai"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "AI workload"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "detail__modules"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Libraries / modules"
+              }
+            ]
           }
         ]
       }
@@ -1167,6 +1287,10 @@
               {
                 "key": "incidents_only",
                 "value": "$incidents_only"
+              },
+              {
+                "key": "detection",
+                "value": "$detection"
               }
             ]
           },
@@ -1196,7 +1320,21 @@
               "icon": true,
               "nodeRadius": true,
               "detail__gpu": true,
-              "detail__power": true
+              "detail__power": true,
+              "detail__ai": true,
+              "detail__modules": true,
+              "detail__modules_01": true,
+              "detail__modules_02": true,
+              "detail__modules_03": true,
+              "detail__modules_04": true,
+              "detail__modules_05": true,
+              "detail__modules_06": true,
+              "detail__modules_07": true,
+              "detail__modules_08": true,
+              "detail__modules_09": true,
+              "detail__modules_10": true,
+              "detail__modules_11": true,
+              "detail__modules_12": true
             },
             "indexByName": {
               "detail__name": 0,

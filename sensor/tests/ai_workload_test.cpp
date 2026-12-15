@@ -264,3 +264,37 @@ TEST(AiTracker, MinuteCap) {
   ASSERT_EQ(cap.dropped(d), SRESULT::Ok);
   EXPECT_EQ(d, 1);
 }
+
+/// Loaded images become short library and module names: packages, frameworks, libraries and models, ML first,
+/// never a full path, with resources and the executable left out, and a cap with "+N more".
+TEST(AiModules, Names) {
+  AiCatalog cat;
+  ASSERT_EQ(AiCatalog::Default(cat), SRESULT::Ok);
+  const std::string exe = "/Users/jane/.venv/bin/python3.12";
+  const std::vector<std::string> images = {
+      exe,
+      "/Users/jane/.venv/lib/python3.12/site-packages/torch/lib/libtorch_cpu.dylib",
+      "/Users/jane/.venv/lib/python3.12/site-packages/torch/_C.cpython-312-darwin.so",
+      "/Users/jane/.venv/lib/python3.12/site-packages/numpy/_core/_multiarray_umath.cpython-312-darwin.so",
+      "/opt/homebrew/Cellar/python@3.12/3.12.4/lib/python3.12/lib-dynload/_ssl.cpython-312-darwin.so",
+      "/Users/jane/app/node_modules/@anthropic-ai/sdk/build/native.node",
+      "/Users/jane/app/node_modules/sharp/build/Release/sharp.node",
+      "/Applications/Foo.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework",
+      "/opt/homebrew/lib/libggml.dylib",
+      "/Users/jane/models/llama-3-8b.Q4_K_M.gguf",
+      "/Users/jane/Library/Caches/m/Model.mlmodelc/model.espresso.weights",
+      "/System/Library/Fonts/SFNS.ttf",
+      "/usr/share/icu/icudt74l.dat",
+  };
+  std::vector<std::string> names;
+  ASSERT_EQ(ai_module_names(cat, exe, images, 80, names), SRESULT::Ok);
+  const std::vector<std::string> want = {"libggml.dylib",       "model:Model.mlmodelc", "model:llama-3-8b.Q4_K_M.gguf",
+                                         "python:torch",        "Electron Framework.framework",
+                                         "node:@anthropic-ai/sdk", "node:sharp", "python:_ssl", "python:numpy"};
+  EXPECT_EQ(names, want);
+  for (const auto& n : names) EXPECT_EQ(n.find("jane"), std::string::npos) << n;
+
+  ASSERT_EQ(ai_module_names(cat, exe, images, 4, names), SRESULT::Ok);
+  ASSERT_EQ(names.size(), 4u);
+  EXPECT_EQ(names.back(), "+6 more");
+}

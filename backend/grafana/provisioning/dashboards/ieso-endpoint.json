@@ -612,6 +612,16 @@
               {
                 "id": "custom.width",
                 "value": 170
+              },
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Asset graph: everyone involved in this detection",
+                    "url": "/d/ieso-asset-graph/ieso-asset-graph?orgId=1&${endpoint:queryparam}&var-detection=${__data.fields.Incident}&var-process=&var-incidents_only=0&time=${__value.time}&time.window=3600000",
+                    "targetBlank": false
+                  }
+                ]
               }
             ]
           }
@@ -1633,6 +1643,76 @@
               "selector": "detail__power",
               "text": "detail__power",
               "type": "string"
+            },
+            {
+              "selector": "detail__ai",
+              "text": "detail__ai",
+              "type": "string"
+            },
+            {
+              "selector": "detail__modules",
+              "text": "detail__modules",
+              "type": "string"
+            },
+            {
+              "selector": "detail__modules_01",
+              "text": "detail__modules_01",
+              "type": "string"
+            },
+            {
+              "selector": "detail__modules_02",
+              "text": "detail__modules_02",
+              "type": "string"
+            },
+            {
+              "selector": "detail__modules_03",
+              "text": "detail__modules_03",
+              "type": "string"
+            },
+            {
+              "selector": "detail__modules_04",
+              "text": "detail__modules_04",
+              "type": "string"
+            },
+            {
+              "selector": "detail__modules_05",
+              "text": "detail__modules_05",
+              "type": "string"
+            },
+            {
+              "selector": "detail__modules_06",
+              "text": "detail__modules_06",
+              "type": "string"
+            },
+            {
+              "selector": "detail__modules_07",
+              "text": "detail__modules_07",
+              "type": "string"
+            },
+            {
+              "selector": "detail__modules_08",
+              "text": "detail__modules_08",
+              "type": "string"
+            },
+            {
+              "selector": "detail__modules_09",
+              "text": "detail__modules_09",
+              "type": "string"
+            },
+            {
+              "selector": "detail__modules_10",
+              "text": "detail__modules_10",
+              "type": "string"
+            },
+            {
+              "selector": "detail__modules_11",
+              "text": "detail__modules_11",
+              "type": "string"
+            },
+            {
+              "selector": "detail__modules_12",
+              "text": "detail__modules_12",
+              "type": "string"
             }
           ]
         },
@@ -1884,6 +1964,30 @@
               {
                 "id": "displayName",
                 "value": "Incident"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "detail__ai"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "AI workload"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "detail__modules"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Libraries / modules"
               }
             ]
           }

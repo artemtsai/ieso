@@ -91,6 +91,9 @@ struct GraphNode {
   std::int64_t pid = 0;  ///< Process nodes.
   std::int64_t uid = -1; ///< Process and user nodes.
   ProcMetrics metrics;   ///< Process nodes: CPU, memory, disk and network use.
+  std::string ai;        ///< Process nodes in an AI workload (FR-24): the workload's product, else "".
+  std::string ai_role;   ///< The root's category ("agent", "app", ...), or "member" for its descendants.
+  std::vector<std::string> modules;  ///< AI workload processes: loaded libraries and modules (ai_module_names).
 };
 
 /// @brief A graph edge (aggregated).
@@ -138,7 +141,7 @@ SRESULT process_graph_json(const ProcessGraph& g, std::int64_t ts_ms, std::strin
 
 /**
  * @brief Process names used by the nodes of a graph JSON (for pseudonymization).
- * @param[in] json Graph JSON. @param[out] out Distinct names of "process" nodes.
+ * @param[in] json Graph JSON. @param[out] out Distinct names of "process" nodes and of their AI workloads.
  * @return SRESULT::Ok or CorruptData.
  */
 SRESULT graph_process_names(const std::string& json, std::vector<std::string>& out);
@@ -178,6 +181,8 @@ SRESULT graph_nodes_of_kind(const std::string& json, const std::string& kind, st
 
 /**
  * @brief Rewrites a graph JSON with the names of @p kind nodes replaced (names not in @p from are kept).
+ * @details AI workload fields (FR-24) are renamed too: `ai` when it is in @p from, and a module name that starts
+ *          with a renamed name ("AcmeApp.framework"), so a pseudonymized name never leaves through them.
  * @param[in] json Graph JSON. @param[in] kind Node kind. @param[in] from Names. @param[in] to Replacements.
  * @param[out] out New JSON.
  * @return SRESULT::Ok, InvalidArgument (size mismatch) or CorruptData.
