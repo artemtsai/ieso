@@ -184,7 +184,7 @@ GRAPH_MAX_BYTES = 2 * 1024 * 1024
 GRAPH_INCIDENT_WINDOW_MS = 15 * 60 * 1000
 GRAPH_PERIOD_MS = 60 * 1000  # the sensor's snapshot cadence
 EDGE_COLORS = {"parent": "#8E8E8E", "unix": "#A352CC", "pipe": "#5794F2", "loopback": "#2EC4B6",
-               "network": "#FF9830", "file": "#73BF69", "owner": "#FADE2A"}
+               "network": "#FF9830", "file": "#73BF69", "owner": "#FADE2A", "ai_file": "#2EC4B6"}
 NODE_COLORS = {"process": "#5794F2", "remote": "#FF9830", "file": "#73BF69", "user": "#FADE2A",
                "incident": "#E02F44"}
 NODE_RADIUS = {"user": 55, "remote": 45, "file": 35}  # non-process nodes: an icon instead of the name inside
@@ -283,6 +283,30 @@ def node_metrics(n: dict, kind: str) -> dict:
 
 MODULE_ROWS = 12      # node-menu lines for loaded modules: Grafana's menu doesn't wrap, so one long line breaks it
 MODULE_ROW_CHARS = 48
+
+
+AI_FILES_MAX_ROWS = 2000
+AI_FILE_OPS = ["delete", "rename", "create", "write", "truncate", "read", "open"]  # strongest first, as the sensor
+
+
+def merge_ops(text: str) -> str:
+    """"write,read,read,create" -> "create,write,read": each op once, strongest first."""
+    seen = {o for o in (text or "").split(",") if o}
+    return ",".join([o for o in AI_FILE_OPS if o in seen] + sorted(seen - set(AI_FILE_OPS)))
+
+
+def ai_file_rows(graph: dict) -> list[tuple]:
+    """A snapshot's ai_file edges (FR-24) as (workload, process, pid, gone, path, ops, count) rows."""
+    nodes = {n.get("id"): n for n in graph.get("nodes", [])}
+    rows = []
+    for e in graph.get("edges", []):
+        if e.get("kind") != "ai_file":
+            continue
+        p, f = nodes.get(e.get("source")) or {}, nodes.get(e.get("target")) or {}
+        rows.append((str(p.get("ai") or ""), str(p.get("name") or e.get("source")), int(p.get("pid") or 0),
+                     1 if p.get("gone") else 0, str(f.get("name") or str(e.get("target"))[2:]),
+                     str(e.get("label") or ""), int(e.get("count") or 1)))
+    return rows
 
 
 def node_ai(n: dict, kind: str) -> dict:
@@ -407,7 +431,7 @@ def detection_parties(graph: dict, inc: dict) -> tuple[set, dict, list]:
 def flatten_graph(graph: dict, incidents: list[dict], kinds: Optional[set] = None, focus: str = "",
                   hide_parent: bool = False, resolve_user: Optional[Callable[[str], str]] = None,
                   people_only: bool = False, user_processes: bool = False, incidents_only: int = 0,
-                  detection: Optional[dict] = None) -> dict:
+                  detection: Optional[dict] = None, show_files: bool = True) -> dict:
     """Snapshot -> the two tables Grafana's Node Graph wants (nodes, edges), with the incident overlay and filters.
 
     User nodes (one per account) get an "owner" edge to each process shown that they own, so they never pull
@@ -416,7 +440,8 @@ def flatten_graph(graph: dict, incidents: list[dict], kinds: Optional[set] = Non
     incidents_only: 1 = only processes with an incident in the window (and the edges between them), 2 = those
     and their direct neighbours. Names (focus, kinds, incident processes) match case-insensitively.
     detection: one incident; shows everyone it involves (detection_parties) with their direct neighbours and owners,
-    over every edge kind, and the other filters are ignored."""
+    over every edge kind, and the other filters are ignored.
+    show_files: False hides every file node and its edges (the dashboard's file switch), detection view included."""
     nodes = {n["id"]: n for n in graph.get("nodes", [])}
     hot_pids = {int(i["data"].get("pid") or 0) for i in incidents}
     fold = lambda v: str(v or "").strip().casefold()
@@ -462,6 +487,10 @@ def flatten_graph(graph: dict, incidents: list[dict], kinds: Optional[set] = Non
             else:
                 edges = [e for e in edges if e["source"] in seeds or e["target"] in seeds]
             used = (seeds & used if focus else seeds) | {e["source"] for e in edges} | {e["target"] for e in edges}
+    if not show_files:
+        is_file = lambda i: (nodes.get(i) or {}).get("kind") == "file"
+        edges = [e for e in edges if not is_file(e["source"]) and not is_file(e["target"])]
+        used = {i for i in used if not is_file(i)}
     if not kinds or "owner" in kinds:
         for i in sorted(used):
             n = nodes.get(i)
@@ -493,6 +522,7 @@ def flatten_graph(graph: dict, incidents: list[dict], kinds: Optional[set] = Non
             # Icon nodes (user, remote host, shared file) show their name under the icon instead of inside.
             "title": node_title(name, kind, links),
             "subtitle": (f"owns {links} process" + ("" if links == 1 else "es")) if user
+            else f"pid {n['pid']} · exited" if kind == "process" and n.get("gone")
             else f"pid {n['pid']}" if kind == "process"
             else f"{'remote host' if kind == 'remote' else 'shared file'} · {links} link" + ("" if links == 1 else "s"),
             "icon": NODE_ICONS.get(kind, ""), "nodeRadius": NODE_RADIUS.get(kind, DEFAULT_NODE_RADIUS),
@@ -726,6 +756,10 @@ class Index:
               endpoint TEXT, ts INTEGER, data BLOB, PRIMARY KEY (endpoint, ts));
             CREATE TABLE IF NOT EXISTS graph_sizes (
               endpoint TEXT, ts INTEGER, processes INTEGER, links INTEGER, PRIMARY KEY (endpoint, ts));
+            CREATE TABLE IF NOT EXISTS ai_files (
+              endpoint TEXT, ts INTEGER, workload TEXT, process TEXT, pid INTEGER, gone INTEGER, path TEXT,
+              ops TEXT, count INTEGER);
+            CREATE INDEX IF NOT EXISTS ai_files_by_time ON ai_files (endpoint, ts);
             """
         )
 
@@ -935,7 +969,26 @@ class Index:
             self._db.execute("INSERT OR REPLACE INTO graph_sizes VALUES(?,?,?,?)", (endpoint, ts, processes, links))
             self._db.execute("DELETE FROM graphs WHERE ts < ?", (ts - GRAPH_RETENTION_MS,))
             self._db.execute("DELETE FROM graph_sizes WHERE ts < ?", (ts - GRAPH_RETENTION_MS,))
+            self._db.execute("DELETE FROM ai_files WHERE endpoint = ? AND ts = ?", (endpoint, ts))  # a resend
+            self._db.executemany("INSERT INTO ai_files VALUES(?,?,?,?,?,?,?,?,?)",
+                                 [(endpoint, ts, *row) for row in ai_file_rows(json.loads(graph_json))])
+            self._db.execute("DELETE FROM ai_files WHERE ts < ?", (ts - GRAPH_RETENTION_MS,))
             self._db.commit()
+
+    def ai_files(self, endpoint: str, from_ms: int, to_ms: int, match: str = "", limit: int = AI_FILES_MAX_ROWS) -> list[dict]:
+        """Files AI workloads touched in [from, to] (FR-24), one row per (workload, process, file): what was done,
+        how often, first and last snapshot. match: a workload, process or path substring, case-insensitive."""
+        like = f"%{match.strip().casefold()}%"
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT workload, process, path, GROUP_CONCAT(ops) AS ops, SUM(count) AS count, MIN(ts) AS first, "
+                "MAX(ts) AS last, MAX(gone) AS gone FROM ai_files WHERE endpoint = ? AND ts >= ? AND ts <= ? "
+                "AND (? = '%%' OR lower(workload) LIKE ? OR lower(process) LIKE ? OR lower(path) LIKE ?) "
+                "GROUP BY workload, process, path ORDER BY last DESC, path LIMIT ?",
+                (endpoint, from_ms, to_ms, like, like, like, like, limit)).fetchall()
+        return [{"time": r["last"], "first": r["first"], "workload": r["workload"], "process": r["process"],
+                 "file": r["path"], "ops": merge_ops(r["ops"]), "count": r["count"],
+                 "exited": "yes" if r["gone"] else ""} for r in rows]
 
     def graph_times(self, endpoint: str, from_ms: int, to_ms: int) -> list[tuple[int, int, int]]:
         """(ts, processes, links) of every snapshot in [from, to]; sizes of older snapshots are filled in once."""
@@ -1093,6 +1146,17 @@ def create_app(index: Index, store: BundleStore, signer: Optional[ProbeSigner] =
     def admin_graph_endpoints() -> list[dict]:
         return [{"endpoint": e} for e in index.graph_endpoints()]  # for the Grafana endpoint variable
 
+    @app.get("/v1/admin/graph/ai_files")
+    def admin_graph_ai_files(endpoint: str, start: int = 0, end: int = 0, match: str = "") -> list[dict]:
+        """Files AI workloads touched in [start, end] (Unix ms; FR-24, the sensor's --ai-files), for Grafana."""
+        endpoint, _ = match_graph_endpoint(endpoint, index.graph_endpoints())
+        end = end or int(time.time() * 1000)
+        rows = index.ai_files(endpoint, start or end - GRAPH_RETENTION_MS, end,
+                              "" if match.strip().lower() in ("$__all", "all") else match) if endpoint else []
+        return rows or [{"time": 0, "first": 0, "workload": "", "process": "",  # Infinity drops the columns of []
+                         "file": "no AI file activity in this range (the sensor needs --ai-files)", "ops": "",
+                         "count": 0, "exited": ""}]
+
     @app.get("/v1/admin/graph/timeline")
     def admin_graph_timeline(endpoint: str, start: int = 0, end: int = 0) -> list[dict]:
         """One row per snapshot in [start, end] (Unix ms): size, and incidents since the previous snapshot."""
@@ -1134,7 +1198,7 @@ def create_app(index: Index, store: BundleStore, signer: Optional[ProbeSigner] =
     @app.get("/v1/admin/graph")
     def admin_graph(endpoint: str, at: int = 0, kinds: str = "", process: str = "", hide_parent: int = 0,
                     table: str = "", people_only: int = 0, user_processes: int = 0, pick: str = "",
-                    incidents_only: int = 0, detection: str = "") -> Any:
+                    incidents_only: int = 0, detection: str = "", files: str = "1") -> Any:
         at_ms = int(pick) if pick.isdigit() else (at or int(time.time() * 1000))  # pick: a moment from the timeline
         inc = index.incident(detection.strip()) if detection.strip() and not detection.startswith("$") else None
         if detection.strip() and not detection.startswith("$") and inc is None:
@@ -1160,7 +1224,8 @@ def create_app(index: Index, store: BundleStore, signer: Optional[ProbeSigner] =
         tenant = graph.get("tenant", "")
         flat = flatten_graph(graph, incidents, wanted or None, process if process.strip().lower() not in ("$__all", "all") else "",
                              bool(hide_parent), lambda name: index.resolve_graph_user(tenant, name),
-                             bool(people_only), bool(user_processes), incidents_only, inc)
+                             bool(people_only), bool(user_processes), incidents_only, inc,
+                             files.strip() != "0")  # files=0: the dashboard's "File objects: hide"
         if table in ("nodes", "edges") and not flat["nodes"]:
             flat = placeholder_graph(
                 "this detection's process is in no snapshot around it" if inc is not None

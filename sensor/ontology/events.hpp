@@ -28,6 +28,7 @@
  *  | AiWorkloadStarted              | Incident | NeverDrop  | yes    |
  *  | AiToolUsed                     | Incident | NeverDrop  | yes    |
  *  | AiInferenceObserved            | Incident | NeverDrop  | yes    |
+ *  | AiFileActivity                 | Routine  | DropOldest | no     |
  *  | DiagnosticEscalationRequested  | Control  | NeverDrop  | no     |
  *  | IncidentBundleReady            | Incident | NeverDrop  | yes    |
  *  | ProbeRequested                 | Control  | NeverDrop  | no     |
@@ -452,6 +453,39 @@ struct AiInferenceObserved final : Event {
   SRESULT fields(Fields& out) const override;
 };
 
+/// @brief A process of an AI workload, as AiFileActivity reports it.
+struct AiMember {
+  std::int64_t pid = 0;   ///< Pid.
+  std::int64_t ppid = 0;  ///< Parent.
+  std::string name;       ///< Executable basename.
+  std::string product;    ///< Workload product.
+  std::string role;       ///< Root's category ("agent", ...), or "member".
+};
+
+/// @brief One file an AI workload process touched, as AiFileActivity reports it.
+struct AiFileUse {
+  std::int64_t pid = 0;    ///< Process.
+  std::string path;        ///< File (full; never sent as is: the Process Graph puts it in the redacted graph).
+  std::string ops;         ///< "write,read", ... (ai_file_ops_text).
+  std::int64_t count = 0;  ///< Events folded in.
+};
+
+/**
+ * @brief What AI workloads touched on disk since the last one (FR-24), with the processes involved, including
+ *        those that have exited since. Internal: the Process Graph actor puts it into the next snapshot.
+ * @note Posted only with `--ai-files`, at most every few seconds, and only when something happened. Bounded by the
+ *       AI file ledger; `dropped` counts (pid, file) pairs past its caps.
+ */
+struct AiFileActivity final : Event {
+  IESO_EVENT_TRAITS(AiFileActivity, Routine, DropOldest, false)
+  std::vector<AiMember> members;  ///< Every workload process seen since the last one.
+  std::vector<AiFileUse> files;   ///< Files touched, by pid then path.
+  std::int64_t dropped = 0;       ///< (pid, file) pairs not recorded (caps).
+  std::string source;             ///< "eslogger" or "poll".
+  /// @copydoc Event::fields
+  SRESULT fields(Fields& out) const override;
+};
+
 // ---------------- Diagnostics ----------------
 
 /// @brief Raise the app's log verbosity for a while (FR-11).
@@ -604,7 +638,7 @@ class CloudEventSanitized final : public Event {
 using AllEvents =
     TypeList<DeviceBootstrapped, CertificateAssigned, ConfigRefreshTriggered, ConfigurationUpdated, TargetLifecycle,
              TelemetrySnapshotCaptured, ResourceSampled, ResponsivenessProbed, LogRecordObserved, UserVisibleErrorObserved, ProcessHangDetected,
-             ProcessCrashDetected, ResourceAnomalyDetected, PowerAnomalyDetected, ProcessGraphSnapshot, FileAccessObserved, BehaviorObserved, AiWorkloadStarted, AiToolUsed, AiInferenceObserved, DiagnosticEscalationRequested, IncidentBundleReady,
+             ProcessCrashDetected, ResourceAnomalyDetected, PowerAnomalyDetected, ProcessGraphSnapshot, FileAccessObserved, BehaviorObserved, AiWorkloadStarted, AiToolUsed, AiInferenceObserved, AiFileActivity, DiagnosticEscalationRequested, IncidentBundleReady,
              ProbeRequested, ProbeResultReady, SpooledEvent, SpoolStorageUpdated, NetworkStatusChanged,
              TelemetryDelivered>;
 

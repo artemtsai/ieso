@@ -247,3 +247,63 @@ TEST(AiWorkloadActor, RemoteApiInference) {
   close(ls);
   server.join();
 }
+
+/// --ai-files without eslogger: the files a workload process holds open are polled and posted as AiFileActivity,
+/// with the workload's processes.
+TEST(AiWorkloadActor, FilesByPolling) {
+  TempDir tmp;
+  std::filesystem::path dir;
+  ASSERT_EQ(tmp.path(dir), SRESULT::Ok);
+  std::error_code ec;
+  dir = std::filesystem::canonical(dir, ec);  // /var -> /private/var, as the kernel reports it
+  ASSERT_FALSE(ec);
+  const std::string marker = "ieso-test-files-" + std::to_string(getpid());
+  write_text(dir / "sigs.json", R"({"signatures":[{"product":"File Agent","category":"agent","argv_parts":[")" +
+                                    marker + R"("]}]})");
+  Fixture fx;
+  auto files = std::make_shared<Collector<AiFileActivity>>("f");
+  ASSERT_EQ(fx.rt.add(files), SRESULT::Ok);
+  AiWorkloadOptions o = fast();
+  o.signatures_file = (dir / "sigs.json").string();
+  o.resolve_hosts = false;
+  o.files = true;
+  o.files_poll = std::chrono::milliseconds(200);
+  o.files_period = std::chrono::milliseconds(500);
+  ASSERT_EQ(fx.start(o), SRESULT::Ok);
+  const std::string notes = (dir / "notes.txt").string();
+  const std::string code = "open(my $f, \">\", \"" + notes + "\") or die; print $f \"x\"; sleep 6;";
+  std::unique_ptr<Subprocess> run;
+  ASSERT_EQ(Subprocess::Spawn({"/bin/sh", "-c", "/usr/bin/perl -e '" + code + "' " + marker + " >/dev/null 2>&1 &"},
+                              run),
+            SRESULT::Ok);
+  std::shared_ptr<const AiFileActivity> hit;
+  const auto found = [&] {
+    std::vector<std::shared_ptr<const AiFileActivity>> all;
+    (void)files->received(all);  // always Ok
+    for (const auto& e : all) {
+      for (const auto& f : e->files) {
+        if (f.path == notes) hit = e;
+      }
+    }
+    return hit != nullptr;
+  };
+  ASSERT_EQ(wait_until(found, std::chrono::seconds(6)), SRESULT::Ok);
+  EXPECT_EQ(hit->source, "poll");
+  std::int64_t pid = 0;
+  for (const auto& f : hit->files) {
+    if (f.path == notes) {
+      EXPECT_EQ(f.ops, "open");
+      pid = f.pid;
+    }
+  }
+  bool member = false;
+  for (const auto& m : hit->members) {
+    if (m.pid == pid) {
+      member = true;
+      EXPECT_EQ(m.product, "File Agent");
+      EXPECT_EQ(m.role, "agent");
+      EXPECT_EQ(m.name, "perl");
+    }
+  }
+  EXPECT_TRUE(member) << "the process that touched it is listed";
+}

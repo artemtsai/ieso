@@ -129,7 +129,7 @@ SRESULT build_process_graph(const std::vector<ProcRecord>& procs, const GraphOpt
         continue;
       }
       const std::string rid = "r/" + s.raddr;  // "/" (not ":") so the redactor hashes the IP inside the id too
-      if (extra.count(rid) == 0) extra.emplace(rid, GraphNode{rid, "remote", s.raddr, 0, -1, {}, "", "", {}});
+      if (extra.count(rid) == 0) extra.emplace(rid, GraphNode{rid, "remote", s.raddr, 0, -1, {}, "", "", {}, false});
       HS_RETURN_IF_FAILED(es.add(me, rid, "network", ":" + std::to_string(s.rport), false));
     }
     for (const auto& pp : p.pipes) {
@@ -148,7 +148,7 @@ SRESULT build_process_graph(const std::vector<ProcRecord>& procs, const GraphOpt
     for (const std::int64_t pid : holders) programs.insert(program[pid]);
     if (programs.size() < 2) continue;  // one program's own processes: not an interaction worth a node
     const std::string fid = "f:" + path;
-    extra.emplace(fid, GraphNode{fid, "file", path, 0, -1, {}, "", "", {}});
+    extra.emplace(fid, GraphNode{fid, "file", path, 0, -1, {}, "", "", {}, false});
     for (const std::int64_t pid : holders) {
       std::string pid_node;
       HS_RETURN_IF_FAILED(pid_id(pid, pid_node));
@@ -175,7 +175,7 @@ SRESULT build_process_graph(const std::vector<ProcRecord>& procs, const GraphOpt
     std::string id;
     HS_RETURN_IF_FAILED(pid_id(p.pid, id));
     const auto it = rank.find(id);
-    GraphNode node{id, "process", p.name, p.pid, p.uid, p.metrics, "", "", {}};
+    GraphNode node{id, "process", p.name, p.pid, p.uid, p.metrics, "", "", {}, false};
     cand.emplace_back(it == rank.end() ? kNoEdge : it->second, std::move(node));
   }
   for (const auto& [id, n] : extra) {
@@ -249,6 +249,10 @@ SRESULT process_graph_json(const ProcessGraph& g, std::int64_t ts_ms, std::strin
         HS_RETURN_IF_FAILED(w.key("air"));
         HS_RETURN_IF_FAILED(w.value(std::string_view(n.ai_role)));
       }
+      if (n.gone) {
+        HS_RETURN_IF_FAILED(w.key("gone"));
+        HS_RETURN_IF_FAILED(w.value(static_cast<std::int64_t>(1)));
+      }
       if (!n.modules.empty()) {
         HS_RETURN_IF_FAILED(w.key("mods"));
         HS_RETURN_IF_FAILED(w.begin_array());
@@ -321,6 +325,8 @@ SRESULT parse_graph(const std::string& json, ProcessGraph& g, std::int64_t& ts) 
     (void)v->get_int("ei", node.metrics.energy_impact_centi);
     (void)v->get_string("ai", node.ai);
     (void)v->get_string("air", node.ai_role);
+    std::int64_t gone = 0;
+    node.gone = HS_SUCCEEDED(v->get_int("gone", gone)) && gone != 0;
     std::shared_ptr<const JsonValue> mods;
     std::size_t nm = 0;
     if (HS_SUCCEEDED(v->get("mods", mods)) && HS_SUCCEEDED(mods->size(nm))) {

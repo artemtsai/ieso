@@ -9,6 +9,8 @@
  *          - pipe:     pipe ends (a pipe's peer handle is the other end's handle);
  *          - loopback: TCP over 127.0.0.1 / ::1 between two local processes (matched by port);
  *          - network:  TCP to a remote host (a "remote" node per host, the port as the label);
+ *          - ai_file:  a file an AI workload process touched since the last snapshot (FR-24, `--ai-files`), the
+ *                      label is what it did ("write,read"); added by the actor, without the noise filter below.
  *          - file:     a file open in at least two DIFFERENT programs (a "file" node), minus noise: system paths,
  *                      app bundle contents ("*.app/Contents/"), and files only one program's own helpers share
  *                      (a program = the first word of the process name: "Google Chrome Helper" -> "Google").
@@ -94,6 +96,7 @@ struct GraphNode {
   std::string ai;        ///< Process nodes in an AI workload (FR-24): the workload's product, else "".
   std::string ai_role;   ///< The root's category ("agent", "app", ...), or "member" for its descendants.
   std::vector<std::string> modules;  ///< AI workload processes: loaded libraries and modules (ai_module_names).
+  bool gone = false;     ///< A workload process that exited before the snapshot (kept for its file activity).
 };
 
 /// @brief A graph edge (aggregated).

@@ -19,6 +19,7 @@ add_executable(ieso_tests
   otlp_json_test.cpp
   pools_test.cpp
   process_graph_test.cpp
+  ai_files_test.cpp
   ai_workload_test.cpp
   ring_test.cpp
   runtime_test.cpp

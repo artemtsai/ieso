@@ -7,6 +7,10 @@
  *     13+). It needs root and Full Disk Access for the app that started the sensor. Lines are parsed on the source
  *     thread and queued (bounded); the actor drains them on its tick. Without permission eslogger exits at once:
  *     the source reports itself unavailable and the actor polls process trees instead.
+ *   - EsloggerFileSource runs `/usr/bin/eslogger open close create unlink rename truncate --select <program>...`
+ *     for `--ai-files`: file events, but only from the programs AI workloads run (eslogger can filter by program
+ *     path, not by pid), and in-process only from workload pids (a cheap pid check before the JSON parse). A new
+ *     program list restarts it; the actor bounds how often.
  *   - AiHostResolver forward-resolves the catalog's provider hosts on a worker thread every `period`, so a socket's
  *     remote address can be named "anthropic" without reverse DNS. CDN-fronted hosts rotate addresses: answers are
  *     kept for a day, bounded, and a miss only means the connection is not recognised.
@@ -20,10 +24,12 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "ieso/core/ai_files.hpp"
 #include "ieso/core/ai_workload.hpp"
 #include "ieso/core/event_source.hpp"
 #include "ieso/core/sresult.hpp"
@@ -74,6 +80,56 @@ class EsloggerSource final : public IEventSource {
   std::atomic<std::int64_t> dropped_{0};  ///< Queue overflow.
   std::mutex mu_;                       ///< Guards queue_.
   std::vector<EsExec> queue_;           ///< Parsed execs.
+};
+
+/**
+ * @brief File events of AI workload processes from eslogger (`--ai-files`).
+ */
+class EsloggerFileSource final {
+ public:
+  /// @brief Events kept at most between drains (more are counted as dropped).
+  static constexpr std::size_t kMaxQueue = 16384;
+  /// @brief Programs selected at most.
+  static constexpr std::size_t kMaxPrograms = 64;
+
+  /// @brief Source; start() spawns eslogger.
+  EsloggerFileSource() = default;
+  ~EsloggerFileSource();
+  EsloggerFileSource(const EsloggerFileSource&) = delete;             ///< Not copyable.
+  EsloggerFileSource& operator=(const EsloggerFileSource&) = delete;  ///< Not copyable.
+
+  /**
+   * @brief Starts eslogger for these programs, or restarts it when the list changed.
+   * @param[in] programs Executable path prefixes (at most kMaxPrograms are used).
+   * @return SRESULT::Ok, NoOp (same list, running), PermissionDenied (not root) or NotFound (no eslogger).
+   */
+  SRESULT start(const std::set<std::string>& programs);
+  /// @brief Stops eslogger. @return SRESULT::Ok or NoOp.
+  SRESULT stop();
+  /// @brief Only these pids are kept (the workloads' members). @param[in] pids Pids. @return SRESULT::Ok.
+  SRESULT set_pids(const std::set<std::int64_t>& pids);
+  /**
+   * @brief Moves queued events into @p out.
+   * @param[out] out Events, oldest first.
+   * @retval SRESULT::Ok
+   * @retval SRESULT::Closed eslogger is not running (refused: no permission, or it failed).
+   */
+  SRESULT drain(std::vector<EsFileOp>& out);
+  /// @brief Events dropped because the queue was full. @param[out] out Count. @return SRESULT::Ok.
+  SRESULT dropped(std::int64_t& out) const;
+
+ private:
+  /// @brief Reader loop. @param[in] argv eslogger command. @return SRESULT::Ok when stopped or eslogger exited.
+  SRESULT loop(std::vector<std::string> argv);
+
+  std::thread thread_;                    ///< Reader.
+  std::atomic<bool> stop_{false};         ///< Exit flag.
+  std::atomic<bool> running_{false};      ///< eslogger is producing.
+  std::atomic<std::int64_t> dropped_{0};  ///< Queue overflow.
+  std::set<std::string> programs_;        ///< Current selection (actor thread only).
+  mutable std::mutex mu_;                 ///< Guards queue_ and pids_.
+  std::vector<EsFileOp> queue_;           ///< Parsed events.
+  std::set<std::int64_t> pids_;           ///< Pids kept.
 };
 
 /**

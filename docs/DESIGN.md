@@ -115,7 +115,7 @@ FR-1 to FR-10 keep the original intent, with mechanisms made concrete. FR-11 to 
 | FR-21 | All-process crashes | Every process's crash (report or crash-signal exit) and per-process crash loops are detections naming the process, without touching the target's evidence (§9.10). | Diagnosis loop (new) |
 | FR-22 | Power consumption | Any process above 10 % CPU (one core) sustained over 60 s is a Power incident with energy and wakeups, battery-aware and allowlisted; it ends with a "back to normal" detection (§9.10). | Diagnosis loop (new) |
 | FR-23 | Asset graph | Every process and its interactions (parent, Unix sockets, pipes, loopback TCP, network, shared files) as a graph per endpoint, a snapshot per minute kept 24 h, shown in Grafana's Node Graph with incidents overlaid (§9.11). | Diagnosis loop (new) |
-| FR-24 | AI workloads | Recognise AI workloads from outside their processes (agents, assistant apps, local model runtimes, apps calling AI APIs, MCP servers, ML libraries with typical GPU use) and report when one starts, runs an inference (remote API, local GPU, local model server) or uses a new tool (§9.12). Detections, not investigated. | Detection (new) |
+| FR-24 | AI workloads | Recognise AI workloads from outside their processes (agents, assistant apps, local model runtimes, apps calling AI APIs, MCP servers, ML libraries with typical GPU use) and report when one starts, runs an inference (remote API, local GPU, local model server) or uses a new tool (§9.12); with `--ai-files`, every file its processes touch, shown in the asset graph. Detections, not investigated. | Detection (new) |
 
 ## 6. Non-functional requirements
 
@@ -159,6 +159,7 @@ Every event carries `id` (UUIDv7), `endpoint_id`, `ts`, `class` and `egress` fla
 | `AiWorkloadStarted` | Anomaly | Incident / never drop | Yes | Workload id, process, pid, category, product, evidence tags, signing id, scope `system` |
 | `AiToolUsed` | Anomaly | Incident / never drop | Yes | Workload id and product, tool name (no arguments), tool kind, parent, pid, source (`eslogger`/`poll`), scope `system` |
 | `AiInferenceObserved` | Anomaly | Incident / never drop | Yes | Workload id and product, process, pid, mode (`remote_api`/`local_gpu`/`local_runtime`), provider, duration, bytes out/in, GPU peak, coalesced, scope `system` |
+| `AiFileActivity` | Telemetry | Routine / drop oldest | No (internal) | `--ai-files`: workload processes seen (pid, parent, name, product, role, exited ones too) and the files they touched since the last one (pid, path, ops, count); the Process Graph puts it in the next snapshot |
 | `DiagnosticEscalationRequested` | Diagnostics | Control / never drop | No | Reason, verbosity level, duration |
 | `IncidentBundleReady` | Diagnostics | Incident / never drop | Yes | Bundle hash, frozen rings, deep capture, baseline diff |
 | `ProbeRequested` | Investigation | Control / never drop | No | Probe ID, signed request, budget |
@@ -189,7 +190,7 @@ Fifteen actors, each with one job. Collectors only observe, the Anomaly actor on
 | Anomaly Detection | Judge hangs, crash loops and resource anomalies against thresholds and baseline | snapshots, lifecycle, logs, UI events | `ProcessHangDetected`, `ResourceAnomalyDetected`, `DiagnosticEscalationRequested` |
 | Behavior Detector | Judge the app's behavior log lines (category `behavior`, `robot action: <name>`); cap per minute | `LogRecordObserved` | `BehaviorObserved` |
 | System Monitor | All-process mode: crash reports and crash-signal exits for every process; a 5 s sweep of every process feeding the power and memory-growth rules | crash reports, kqueue exits, libproc, `proc_pid_rusage`, IOKit power source | `ProcessCrashDetected` / `ResourceAnomalyDetected` (scope `system`), `PowerAnomalyDetected` |
-| AI Workload | Classify processes as AI (catalog, code signature, ML libraries and model files, GPU use, AI API and local model-server connections); track each workload's process tree, its first use of each tool and its inference bursts; cap per minute | `eslogger` exec events, libproc, `nettop -m tcp`, IORegistry GPU time, getaddrinfo | `AiWorkloadStarted`, `AiToolUsed`, `AiInferenceObserved` |
+| AI Workload | Classify processes as AI (catalog, code signature, ML libraries and model files, GPU use, AI API and local model-server connections); track each workload's process tree, its first use of each tool and its inference bursts; cap per minute | `eslogger` exec and file events, libproc, `nettop -m tcp`, IORegistry GPU time, getaddrinfo | `AiWorkloadStarted`, `AiToolUsed`, `AiInferenceObserved`, `AiFileActivity` |
 | Process Graph | Every 60 s: read each process's parent, sockets, pipes and files (libproc), match peers into an interaction graph | libproc | `ProcessGraphSnapshot` |
 | Diagnostics | Freeze rings, raise log verbosity, take budgeted deep captures, compute baseline diff, run allowlisted probes | anomaly events, `ProbeRequested` | `IncidentBundleReady`, `ProbeResultReady` |
 | PII Filter | Redact egress-eligible events and wrap them in CloudEvents | egress-eligible types only | `CloudEventSanitized` |
@@ -390,8 +391,9 @@ portable builder (`ieso/core/process_graph.hpp`) turns that into a graph.
   - The control plane keeps snapshots for 24 h (gzipped, per endpoint).
   - `GET /v1/admin/graph?endpoint=&at=` flattens the snapshot at or before `at` for Grafana's Node Graph panel,
     with edge colors per kind and nodes in red when that process had an incident in the 15 minutes before.
-  - Filters: `kinds`, `process` (a node and its neighbors) and `hide_parent`. Names and the endpoint match
-    case-insensitively, and so does the Detections filter a node link opens.
+  - Filters: `kinds`, `process` (a node and its neighbors), `hide_parent` and `files=0` (hides every file node and
+    its edges; the dashboard's **File objects** switch, which also applies to the detection view). Names and the
+    endpoint match case-insensitively, and so does the Detections filter a node link opens.
   - `detection=<incident id>` shows everyone one detection involves, at its own moment and endpoint: its process
     (by pid), for AI detections the workload root and every process under it, for a watched file the file. Their
     direct neighbours and owners come with them, over every edge kind; the other filters are ignored. The snapshot
@@ -452,6 +454,23 @@ processes: which processes are AI, which tools they use, and when they run an in
 - **Cost and caps.** Idle: a 5 s sweep (new pids only; code signatures cached per path) and nettop every 30 s
   (~0.1 s CPU). Active: tree polling, GPU every 2 s, nettop every 10 s. At most 30 started, 60 tools and 60
   inferences per minute. Not investigated: `scope: "system"` keeps them out of the investigator and the LLM.
+- **What workloads touch on disk** (`--ai-files`, a tenant opt-in because file names can be sensitive): every
+  file a workload process (the agent itself, its MCP servers, every tool it runs) reads, writes, creates, deletes,
+  renames or truncates.
+  - **Source, root + Full Disk Access:** a second `eslogger` (`open close create unlink rename truncate`).
+    eslogger filters by program path, not by pid, so it selects the folders of common tools (`/bin/`,
+    `/usr/bin/`, Homebrew) plus every program a workload runs (at most 64; a new one restarts it, at most every
+    3 s, so a new program's very first run outside those folders can be missed). Lines of other pids are dropped
+    before the JSON parse; a close counts only after a write; folders don't count.
+  - **Without root:** the files workload processes hold open, polled every 2 s (`open`: direction unknown; quick
+    reads and writes are missed).
+  - **Noise** left out: devices, the OS and its libraries, dylibs and frameworks, caches, `.DS_Store`.
+  - **Bounds:** 4096 (process, file) pairs per 10 s (512 per process), 600 new file nodes per snapshot; the rest
+    is counted in the snapshot's `truncated`.
+  - **Shown** as `ai_file` edges (teal, labelled "write,read"…) from the process to the file in the asset graph; a
+    tool that has exited is kept as an "exited" node for that minute. The control plane also indexes them for the
+    **Files touched by AI workloads** table: one row per (workload, process, file) over the dashboard's range.
+    Home folders are redacted like every other path; nothing here is a detection or reaches the LLM.
 - **In the asset graph** (with `--process-graph`): the Process Graph actor learns the roots from
   `AiWorkloadStarted` on the bus and marks each root and its descendants. Their node menus show *AI workload*
   ("Claude Code (agent)", "member of Claude Code") and *Libraries / modules*: what each one has loaded, from the

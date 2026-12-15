@@ -9,6 +9,9 @@
  *   - tools: exec events from eslogger (root + Full Disk Access), else polling the workloads' process trees;
  *   - inference: per-connection bytes from one `nettop -m tcp` run (remote API, local runtime), GPU time from the
  *     IORegistry (local GPU).
+ *   - files (`--ai-files`): what workload processes touch on disk, from eslogger file events of the programs they
+ *     run (root + Full Disk Access), else the files they hold open (polled); posted as AiFileActivity for the
+ *     asset graph, never as detections.
  *   Cost: a 5 s sweep while idle; fast work (250 ms tree poll, 2 s GPU, 10 s network) only while a workload exists.
  *   Detections are capped per rolling minute. argv stays on the Mac.
  */
@@ -25,6 +28,7 @@
 #include <vector>
 
 #include "ieso/core/actor.hpp"
+#include "ieso/core/ai_files.hpp"
 #include "ieso/core/ai_workload.hpp"
 #include "ieso/core/clock.hpp"
 #include "ieso/core/event_factory.hpp"
@@ -52,6 +56,12 @@ struct AiWorkloadOptions {
   std::size_t max_inferences_per_minute = 60;      ///< Cap: inference.
   std::size_t max_images_per_sweep = 16;           ///< Mapped-image walks per sweep (cost bound).
   AiTrackerOptions tracker;                        ///< Tracker bounds and burst timing.
+  bool files = false;                              ///< `--ai-files`: report what workloads touch on disk.
+  std::chrono::milliseconds files_period{10000};   ///< AiFileActivity cadence (when anything happened).
+  std::chrono::milliseconds files_poll{2000};      ///< Open-file poll of members (without eslogger).
+  std::chrono::milliseconds files_restart{3000};   ///< eslogger file stream restarts at most this often.
+  AiFileLedgerOptions ledger;                      ///< File ledger bounds.
+  std::size_t max_members_reported = 1024;         ///< Workload processes remembered for AiFileActivity.
 };
 
 /**
@@ -122,6 +132,15 @@ class AiWorkloadActor final : public Actor {
   /// @brief Posts AiToolUsed when the tool is new to the workload. @param[in] w Workload. @param[in] k Tool process.
   /// @param[in] source Source tag. @param[in] now_ms Ms. @return SRESULT::Ok or a post failure.
   SRESULT emit_tool(const AiWorkloadInfo& w, const Known& k, const char* source, std::int64_t now_ms);
+  /**
+   * @brief Remembers a workload process for AiFileActivity, and its program for the eslogger file selection.
+   * @param[in] k Process. @param[in] w Its workload. @param[in] role Root category or "member".
+   * @return SRESULT::Ok.
+   */
+  SRESULT note_member(const Known& k, const AiWorkloadInfo& w, const std::string& role);
+  /// @brief File pass: drain eslogger or poll open files, restart the selection, post when due.
+  /// @param[in] now_ms Ms. @return SRESULT::Ok or a post failure.
+  SRESULT files_pass(std::int64_t now_ms);
   /// @brief Is @p name public (a catalog product, a system binary)? @param[in] name Name. @param[out] out Result.
   /// @return SRESULT::Ok.
   SRESULT is_public(const std::string& name, bool& out) const;
@@ -153,6 +172,16 @@ class AiWorkloadActor final : public Actor {
   std::int64_t next_gpu_ = 0;              ///< Due.
   std::int64_t next_net_ = 0;              ///< Due.
   std::int64_t self_pid_ = 0;              ///< The sensor (and its helpers) are never classified.
+  // --ai-files
+  std::unique_ptr<EsloggerFileSource> es_files_;  ///< File events (root, Full Disk Access).
+  AiFileLedger ledger_;                    ///< Files touched since the last AiFileActivity.
+  std::map<std::int64_t, AiMember> members_seen_;  ///< Workload processes since the last one (exited too).
+  bool members_new_ = false;               ///< members_seen_ grew since the last post.
+  std::set<std::string> programs_;         ///< eslogger file selection.
+  bool programs_dirty_ = false;            ///< The selection grew.
+  std::int64_t programs_restart_ms_ = 0;   ///< Last restart.
+  std::int64_t next_files_post_ = 0;       ///< Due.
+  std::int64_t next_files_poll_ = 0;       ///< Due.
 };
 
 }  // namespace ieso::macos

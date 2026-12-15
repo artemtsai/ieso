@@ -233,6 +233,7 @@ struct Args {
   bool resolve_hosts = false;       ///< Tenant opt-in: the graph's remote hosts by reverse-DNS name (default: hashed IP).
   bool ai_workloads = false;        ///< FR-24: detect AI workloads, their tools and inferences.
   std::string ai_signatures;        ///< FR-24: AI signature catalog override (JSON), "" = built in.
+  bool ai_files = false;            ///< FR-24: what AI workloads touch on disk (tenant opt-in: file names).
   bool plain_process_names = false; ///< Tenant opt-in: other processes' names in plain text (default: keyed hashes).
   double power_threshold = 10.0;    ///< Power incident: CPU % of one core, sustained (AC).
   double power_threshold_battery = 10.0;  ///< Same on battery.
@@ -286,6 +287,9 @@ ieso::SRESULT parse_args(int argc, char** argv, Args& out) {
     } else if (a == "--resolve-hosts") {
       out.resolve_hosts = true;
     } else if (a == "--ai-workloads") {
+      out.ai_workloads = true;
+    } else if (a == "--ai-files") {
+      out.ai_files = true;
       out.ai_workloads = true;
     } else if (a == "--ai-signatures" && has_value) {
       out.ai_signatures = argv[++i];
@@ -533,6 +537,7 @@ ieso::SRESULT run_agent(const Args& args) {
   if (args.ai_workloads) {
     macos::AiWorkloadOptions ai_opts;
     ai_opts.signatures_file = args.ai_signatures;
+    ai_opts.files = args.ai_files;
     HS_RETURN_IF_FAILED(runtime.add(std::make_shared<macos::AiWorkloadActor>(bus, factory, clock, ai_opts)));
   }
   if (args.system_wide) {
@@ -575,7 +580,7 @@ int main(int argc, char** argv) {
         "                     [--file-watch-policy ~/Library/Application\\ Support/ieso/file-watch.json]\n"
         "                     [--system-wide [--process-names plain|hashed] [--power-threshold 10]\n"
         "                      [--power-threshold-battery 10] [--power-allowlist Xcode,zoom.us]]\n"
-        "                     [--process-graph [--resolve-hosts]] [--ai-workloads [--ai-signatures FILE]]\n",
+        "                     [--process-graph [--resolve-hosts]] [--ai-workloads [--ai-signatures FILE] [--ai-files]]\n",
         stderr);
     return 2;
   }

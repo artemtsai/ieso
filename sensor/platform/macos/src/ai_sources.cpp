@@ -106,6 +106,104 @@ SRESULT EsloggerSource::loop() {
   return SRESULT::Ok;
 }
 
+// ---------------- EsloggerFileSource ----------------
+
+EsloggerFileSource::~EsloggerFileSource() { (void)stop(); }  // NoOp when never started
+
+SRESULT EsloggerFileSource::start(const std::set<std::string>& programs) {
+  std::error_code ec;
+  if (!std::filesystem::exists(kEslogger, ec)) return SRESULT::NotFound;  // macOS < 13
+  if (geteuid() != 0) return SRESULT::PermissionDenied;
+  if (thread_.joinable() && running_.load() && programs == programs_) return SRESULT::NoOp;
+  (void)stop();  // NoOp when not running
+  programs_ = programs;
+  std::vector<std::string> argv = {kEslogger, "open", "close", "create", "unlink", "rename", "truncate"};
+  std::size_t n = 0;
+  for (const auto& p : programs_) {
+    if (n++ >= kMaxPrograms) break;
+    argv.push_back("--select");
+    argv.push_back(p);
+  }
+  argv.push_back("--format");
+  argv.push_back("json");
+  stop_.store(false);
+  running_.store(true);
+  thread_ = std::thread([this, argv] { (void)loop(argv); });  // loop() always returns Ok
+  return SRESULT::Ok;
+}
+
+SRESULT EsloggerFileSource::stop() {
+  if (!thread_.joinable()) return SRESULT::NoOp;
+  stop_.store(true);
+  thread_.join();
+  running_.store(false);
+  return SRESULT::Ok;
+}
+
+SRESULT EsloggerFileSource::set_pids(const std::set<std::int64_t>& pids) {
+  std::lock_guard<std::mutex> lock(mu_);
+  pids_ = pids;
+  return SRESULT::Ok;
+}
+
+SRESULT EsloggerFileSource::drain(std::vector<EsFileOp>& out) {
+  std::lock_guard<std::mutex> lock(mu_);
+  out.swap(queue_);
+  queue_.clear();
+  return running_.load() || !out.empty() ? SRESULT::Ok : SRESULT::Closed;
+}
+
+SRESULT EsloggerFileSource::dropped(std::int64_t& out) const {
+  out = dropped_.load();
+  return SRESULT::Ok;
+}
+
+SRESULT EsloggerFileSource::loop(std::vector<std::string> argv) {
+  std::unique_ptr<Subprocess> p;
+  if (HS_FAILED(Subprocess::Spawn(argv, p))) {
+    running_.store(false);
+    return SRESULT::Ok;
+  }
+  std::uint64_t lines = 0;
+  std::string first_error;
+  while (!stop_.load()) {
+    std::string line;
+    const SRESULT r = p->read_line(line, std::chrono::milliseconds(250));
+    if (r == SRESULT::Timeout) continue;
+    if (r != SRESULT::Ok) break;  // eslogger exited
+    std::int64_t pid = 0;
+    if (HS_FAILED(eslogger_pid_hint(line, pid))) {
+      if (lines == 0 && first_error.empty()) first_error = line.substr(0, 200);  // its error message
+      continue;
+    }
+    ++lines;
+    {
+      std::lock_guard<std::mutex> lock(mu_);
+      if (pids_.count(pid) == 0) continue;  // not a workload process: skipped unparsed
+    }
+    EsFileOp e;
+    if (parse_eslogger_file(line, e) != SRESULT::Ok) continue;  // a close without a write, a folder, ...
+    std::lock_guard<std::mutex> lock(mu_);
+    if (queue_.size() >= kMaxQueue) {
+      dropped_.fetch_add(1);
+      continue;
+    }
+    queue_.push_back(std::move(e));
+  }
+  if (!stop_.load()) {
+    if (lines == 0) {
+      HS_TRACE_WARNING(kComponent,
+                       "eslogger file events unavailable ({}); AI file activity comes from polling open files "
+                       "(grant Full Disk Access to the app that starts the sensor)",
+                       first_error.empty() ? std::string("exited") : first_error);
+    } else {
+      HS_TRACE_WARNING(kComponent, "eslogger file events stopped after {} events; polling open files", lines);
+    }
+  }
+  running_.store(false);
+  return SRESULT::Ok;  // the Subprocess destructor terminates and reaps eslogger
+}
+
 // ---------------- AiHostResolver ----------------
 
 SRESULT AiHostResolver::Create(std::vector<AiProvider> providers, std::chrono::milliseconds period,

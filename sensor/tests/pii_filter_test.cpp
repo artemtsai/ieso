@@ -445,9 +445,9 @@ TEST(PiiFilterProcessNames, GraphUsers) {
 TEST(PiiFilterProcessNames, GraphUsersFromBuilder) {
   Rig rig;
   ProcessGraph g;
-  g.nodes = {GraphNode{"u:0", "user", "root", 0, 0, {}, "", "", {}},
-             GraphNode{"u:501", "user", "alice", 0, 501, {}, "", "", {}},
-             GraphNode{"u:4294967294", "user", "nobody", 0, 4294967294LL, {}, "", "", {}}};
+  g.nodes = {GraphNode{"u:0", "user", "root", 0, 0, {}, "", "", {}, false},
+             GraphNode{"u:501", "user", "alice", 0, 501, {}, "", "", {}, false},
+             GraphNode{"u:4294967294", "user", "nobody", 0, 4294967294LL, {}, "", "", {}, false}};
   std::shared_ptr<ProcessGraphSnapshot> snap;
   ASSERT_EQ(rig.factory.make<ProcessGraphSnapshot>(snap), SRESULT::Ok);
   ASSERT_EQ(process_graph_json(g, 1, snap->graph), SRESULT::Ok);

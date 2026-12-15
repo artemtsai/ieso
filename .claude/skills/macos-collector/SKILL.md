@@ -117,6 +117,13 @@ in an `IEventSource` thread with a stop flag and bounded waits. C objects are ow
   for the *responsible* app (Terminal or VS Code that ran sudo). Without FDA it prints an error and exits at once:
   treat "no exec within the first run" as unavailable and fall back to polling. Exec JSON: `event.exec.target`
   (`audit_token.pid`, `ppid`, `executable.path`, `signing_id`, `null` when unsigned) and `event.exec.args`.
+- **eslogger file events (FR-24 `--ai-files`):** `eslogger open close create unlink rename truncate --select <prefix>`.
+  `--select` filters by **program path prefix only** (no pid filter), so select the programs you care about and drop
+  other pids before the JSON parse (`eslogger_pid_hint`: first `"pid":` after `"process":`). Lines are big (the whole
+  process struct): never parse everything. Shapes (es_message_t field names): `event.open.{fflag,file}` (FWRITE = 2),
+  `event.close.{modified,target}`, `event.create.destination.{existing_file | new_path.{dir,filename}}`,
+  `event.unlink.target`, `event.rename.{source,destination}`, `event.truncate.target`; a file is
+  `{path, stat.st_mode}` (skip folders: `S_IFDIR`). Changing the selection means restarting eslogger: bound how often.
 - **argv: `KERN_PROCARGS2`** = argc, exec path, NUL padding, then argc strings, then the environment (never read it).
   Other users' processes need root. argv can hold secrets: use it locally to name a tool, never in an event.
 - **Mapped images: `PROC_PIDREGIONPATHINFO` walk** (next address = region start + size; bound it). System frameworks

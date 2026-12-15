@@ -138,6 +138,32 @@
         "description": "Processes with an incident in the 15 minutes before the snapshot"
       },
       {
+        "name": "files",
+        "label": "File objects",
+        "type": "custom",
+        "query": "show : 1,hide : 0",
+        "hide": 0,
+        "multi": false,
+        "includeAll": false,
+        "current": {
+          "text": "hide",
+          "value": "0"
+        },
+        "options": [
+          {
+            "text": "show",
+            "value": "1",
+            "selected": false
+          },
+          {
+            "text": "hide",
+            "value": "0",
+            "selected": true
+          }
+        ],
+        "description": "Show or hide file nodes (watched files, files AI workloads touch) and their edges in the asset graph panel."
+      },
+      {
         "name": "at",
         "label": "Graph at",
         "type": "textbox",
@@ -1495,7 +1521,7 @@
               },
               {
                 "key": "kinds",
-                "value": "owner,unix,pipe,loopback,network"
+                "value": "owner,unix,pipe,loopback,network,ai_file"
               },
               {
                 "key": "process",
@@ -1524,6 +1550,10 @@
               {
                 "key": "incidents_only",
                 "value": "$incidents_only"
+              },
+              {
+                "key": "files",
+                "value": "$files"
               }
             ]
           },
@@ -1740,7 +1770,7 @@
               },
               {
                 "key": "kinds",
-                "value": "owner,unix,pipe,loopback,network"
+                "value": "owner,unix,pipe,loopback,network,ai_file"
               },
               {
                 "key": "process",
@@ -1769,6 +1799,10 @@
               {
                 "key": "incidents_only",
                 "value": "$incidents_only"
+              },
+              {
+                "key": "files",
+                "value": "$files"
               }
             ]
           },

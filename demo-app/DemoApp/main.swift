@@ -393,19 +393,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Programs an assistant would run for the user: each one is a new tool of the app's AI workload.
+    /// The assistant's tools: a few programs, and file work in its own folder (Application Support/DemoApp/ai),
+    /// so `--ai-files` shows reads, writes, a rename and a delete. Run one after another, off the main thread.
     @objc func useTools() {
+        let fm = FileManager.default
+        let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("DemoApp/ai", isDirectory: true)
+        try? fm.createDirectory(at: base, withIntermediateDirectories: true)
+        let notes = base.appendingPathComponent("notes.md")
+        let copy = base.appendingPathComponent("hosts.txt").path
+        let moved = base.appendingPathComponent("hosts.bak").path
         let tools: [[String]] = [["/usr/bin/git", "--version"], ["/bin/ls", "-l", "/tmp"],
+                                 ["/bin/cat", "/etc/hosts"], ["/bin/cp", "/etc/hosts", copy],
+                                 ["/bin/mv", copy, moved], ["/bin/rm", "-f", moved],
                                  ["/usr/bin/curl", "-s", "-m", "3", "-o", "/dev/null", "https://www.apple.com"]]
-        for argv in tools {
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: argv[0])
-            p.arguments = Array(argv.dropFirst())
-            p.standardOutput = FileHandle.nullDevice
-            p.standardError = FileHandle.nullDevice
-            do { try p.run() } catch { aiLog.error("assistant: \(argv[0], privacy: .public) failed: \(error)") }
+        aiStatus.stringValue = "Running git, ls, cat, cp, mv, rm and curl…"
+        DispatchQueue.global(qos: .utility).async {
+            let line = "- \(ISO8601DateFormatter().string(from: Date())): asked the assistant to tidy the hosts notes\n"
+            if let h = try? FileHandle(forWritingTo: notes) {  // the app's own write
+                h.seekToEndOfFile()
+                h.write(line.data(using: .utf8)!)
+                try? h.close()
+            } else {
+                try? line.write(to: notes, atomically: false, encoding: .utf8)
+            }
+            for argv in tools {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: argv[0])
+                p.arguments = Array(argv.dropFirst())
+                p.standardOutput = FileHandle.nullDevice
+                p.standardError = FileHandle.nullDevice
+                do {
+                    try p.run()
+                    p.waitUntilExit()
+                } catch { aiLog.error("assistant: \(argv[0], privacy: .public) failed: \(error)") }
+            }
+            DispatchQueue.main.async { self.aiStatus.stringValue = "Ran git, ls, cat, cp, mv, rm and curl" }
+            aiLog.info("assistant: ran tools")
         }
-        aiStatus.stringValue = "Ran git, ls and curl"
-        aiLog.info("assistant: ran tools")
     }
 
     // MARK: Faults

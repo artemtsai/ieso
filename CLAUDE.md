@@ -83,6 +83,9 @@ so it survives the app's crash.
   Exec events from `eslogger` (root + Full Disk Access), else 250 ms tree polling. Shared-CDN providers never
   classify alone. Caps: 30 started / 60 tools / 60 inferences per minute. In the asset graph, workload processes
   carry their loaded libraries/modules as names only (never paths), ML first, <= 80; renamed with a pseudonymized app.
+  `--ai-files` (tenant opt-in): every file workload processes touch (eslogger file events of the programs they run,
+  filtered by pid before parsing; else polled open files) -> `AiFileActivity` (internal) -> `ai_file` graph edges and
+  the control plane's AI files table. Noise-filtered and capped; never detections, never in the LLM.
 
 ## Skills (`.claude/skills/`)
 - `/build-test` after any change and before reporting done; `/add-actor` for a new sensor actor; `/add-event` for a

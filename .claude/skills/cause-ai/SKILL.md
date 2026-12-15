@@ -8,7 +8,8 @@ disable-model-invocation: true
 
 **What happens:** `DemoApp`'s *AI Assistant* group makes 10 small calls to `https://api.anthropic.com/v1/messages`
 over 30 s, with no API key. Each one is refused with a 401, and no prompt or account data is sent. 20 s later it runs
-`git --version`, `ls -l /tmp` and `curl` as tools.
+`git --version`, `ls -l /tmp`, `cat /etc/hosts`, `cp`/`mv`/`rm` of a copy in `~/Library/Application Support/DemoApp/ai/`
+and `curl` as tools, after appending a line to `notes.md` there itself.
 
 The sensor's AI Workload actor (`--ai-workloads`, on in `demo_up.sh`) sees this from outside the app:
 1. the app's connection to an Anthropic address classifies it as an **AI workload** (`api_client`, `api:anthropic`);
@@ -32,6 +33,10 @@ AI detections aren't investigated, so there's no report to wait for.
   - `DemoApp used a new tool: git (cli)`.
 
   Each row carries the app owner's identity (FR-18).
+- **Files (`--ai-files`, on in `demo_up.sh`):** within a minute the asset graph shows teal `ai_file` edges from
+  DemoApp to `notes.md`, from `cat` and `cp` to `/etc/hosts`, `cp` → `hosts.txt` (create), `mv` (rename → `hosts.bak`)
+  and `rm` (delete); the exited tools are "exited" nodes. The **Files touched by AI workloads** table lists them
+  all. Needs eslogger (root + Full Disk Access); polling sees only files held open.
 - **Sensor log:** `AI workload started: DemoApp …`, `AI inference: …`, `… used a new tool: git …`.
 - **Real agents too:** Claude Code, Codex or Copilot running on this Mac show up the same way, with the tools they
   run (zsh, git, rg, MCP servers).

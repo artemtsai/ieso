@@ -13,6 +13,7 @@
 #include "ieso/core/runtime.hpp"
 #include "ieso/core/trace.hpp"
 #include "ieso/macos/gpu_power.hpp"
+#include "ieso/macos/proc_fds.hpp"
 #include "ieso/macos/proc_info.hpp"
 #include "ieso/macos/proc_inspect.hpp"
 #include "ieso/macos/subprocess.hpp"
@@ -26,6 +27,8 @@ constexpr std::size_t kMaxKnown = 8192;            // processes remembered (a Ma
 constexpr std::size_t kMaxSigningCache = 4096;
 constexpr std::size_t kMaxPublicNames = 4096;
 constexpr std::size_t kMaxDepth = 32;
+/// Program folders always in the eslogger file selection: the first use of a common tool counts too.
+constexpr std::string_view kToolFolders[] = {"/bin/", "/usr/bin/", "/opt/homebrew/bin/", "/usr/local/bin/"};
 
 /// @brief Basename of a path. @param[in] path Path. @return Basename.
 std::string base_of(const std::string& path) {
@@ -69,7 +72,8 @@ AiWorkloadActor::AiWorkloadActor(EventBus& bus, EventFactory& factory, const ICl
       tracker_(opts_.tracker),
       cap_started_(opts_.max_started_per_minute),
       cap_tools_(opts_.max_tools_per_minute),
-      cap_inference_(opts_.max_inferences_per_minute) {}
+      cap_inference_(opts_.max_inferences_per_minute),
+      ledger_(opts_.ledger) {}
 
 SRESULT AiWorkloadActor::on_start(ActorContext& ctx) {
   self_pid_ = static_cast<std::int64_t>(getpid());
@@ -96,6 +100,16 @@ SRESULT AiWorkloadActor::on_start(ActorContext& ctx) {
     }
   }
   if (opts_.resolve_hosts) HS_RETURN_IF_FAILED(AiHostResolver::Create(catalog_.providers, opts_.hosts_period, hosts_));
+  if (opts_.files) {
+    for (const auto f : kToolFolders) programs_.insert(std::string(f));
+    if (opts_.eslogger) {
+      es_files_ = std::make_unique<EsloggerFileSource>();
+      const SRESULT r = es_files_->start(programs_);
+      if (HS_FAILED(r)) es_files_.reset();
+    }
+    HS_TRACE_INFO(kComponent, "AI file activity on (--ai-files): {}",
+                  es_files_ ? "eslogger file events of workload programs" : "open files of workload processes, polled");
+  }
   std::chrono::steady_clock::time_point now;
   HS_RETURN_IF_FAILED(clock_.now_steady(now));
   const std::int64_t ms = ms_of(now);
@@ -109,6 +123,8 @@ SRESULT AiWorkloadActor::on_start(ActorContext& ctx) {
 }
 
 SRESULT AiWorkloadActor::on_stop() {
+  if (es_files_) (void)es_files_->stop();  // NoOp when it already ended
+  es_files_.reset();
   if (es_) (void)es_->stop();  // NoOp when it already ended
   es_.reset();
   hosts_.reset();
@@ -163,7 +179,94 @@ SRESULT AiWorkloadActor::tick() {
     HS_RETURN_IF_FAILED(tracker_.count(workloads));
     next_net_ = now + (workloads > 0 ? opts_.net_active.count() : opts_.net_idle.count());
   }
+  if (opts_.files) HS_RETURN_IF_FAILED(files_pass(now));
   return flush(now);
+}
+
+SRESULT AiWorkloadActor::note_member(const Known& k, const AiWorkloadInfo& w, const std::string& role) {
+  if (!opts_.files) return SRESULT::Ok;
+  if (members_seen_.size() < opts_.max_members_reported || members_seen_.count(k.facts.pid) != 0) {
+    members_seen_[k.facts.pid] = AiMember{k.facts.pid, k.facts.ppid, k.facts.name, w.product, role};
+    members_new_ = true;
+  }
+  const std::string& path = k.facts.path;
+  if (!es_files_ || path.empty() || programs_.size() >= EsloggerFileSource::kMaxPrograms) return SRESULT::Ok;
+  const bool covered = std::any_of(programs_.begin(), programs_.end(), [&](const std::string& p) {
+    return path.compare(0, p.size(), p) == 0;
+  });
+  if (!covered) {
+    programs_.insert(path);
+    programs_dirty_ = true;
+  }
+  return SRESULT::Ok;
+}
+
+SRESULT AiWorkloadActor::files_pass(std::int64_t now_ms) {
+  std::vector<std::int64_t> members;
+  HS_RETURN_IF_FAILED(tracker_.members(members));
+  const std::string source = es_files_ ? "eslogger" : "poll";
+  if (es_files_) {
+    if (programs_dirty_ && now_ms - programs_restart_ms_ >= opts_.files_restart.count()) {
+      programs_dirty_ = false;
+      programs_restart_ms_ = now_ms;
+      HS_TRACE_DEBUG(kComponent, "eslogger file selection: {} programs", programs_.size());
+      (void)es_files_->start(programs_);  // restarts with the new list; a refusal shows as Closed on drain
+    }
+    std::set<std::int64_t> pids(members.begin(), members.end());
+    for (const auto& [pid, m] : members_seen_) pids.insert(pid);  // exited ones may still have queued events
+    HS_RETURN_IF_FAILED(es_files_->set_pids(pids));
+    std::vector<EsFileOp> ops;
+    if (es_files_->drain(ops) == SRESULT::Closed) es_files_.reset();  // the source traced why; poll from now on
+    for (const EsFileOp& op : ops) {
+      if (members_seen_.count(op.pid) == 0) continue;  // not (or no longer) a workload process
+      std::uint32_t bit = 0;
+      if (HS_FAILED(ai_file_op_bit(op.op, bit))) continue;
+      bool noise = false;
+      HS_RETURN_IF_FAILED(ai_file_noise(op.path, noise));
+      if (!noise) (void)ledger_.add(op.pid, op.path, bit, now_ms);  // past the caps: counted by the ledger
+      if (!op.path2.empty()) {
+        HS_RETURN_IF_FAILED(ai_file_noise(op.path2, noise));
+        if (!noise) (void)ledger_.add(op.pid, op.path2, kAiCreate, now_ms);  // a rename's new name: created
+      }
+    }
+  } else if (now_ms >= next_files_poll_) {
+    next_files_poll_ = now_ms + opts_.files_poll.count();
+    for (const std::int64_t pid : members) {
+      ProcRecord rec;
+      if (HS_FAILED(read_proc_record(static_cast<pid_t>(pid), rec))) continue;  // exited
+      for (const auto& path : rec.files) {
+        bool noise = false;
+        HS_RETURN_IF_FAILED(ai_file_noise(path, noise));
+        if (!noise) (void)ledger_.add(pid, path, kAiOpen, now_ms);
+      }
+    }
+  }
+  if (now_ms < next_files_post_) return SRESULT::Ok;
+  next_files_post_ = now_ms + opts_.files_period.count();
+  std::size_t held = 0;
+  HS_RETURN_IF_FAILED(ledger_.size(held));
+  if (held == 0 && !members_new_) return SRESULT::Ok;
+  std::vector<AiFileTouch> touches;
+  std::int64_t dropped = 0;
+  HS_RETURN_IF_FAILED(ledger_.drain(touches, dropped));
+  std::shared_ptr<AiFileActivity> ev;
+  HS_RETURN_IF_FAILED(factory_.make<AiFileActivity>(ev));
+  for (const auto& [pid, m] : members_seen_) ev->members.push_back(m);
+  for (const auto& t : touches) {
+    AiFileUse u{t.pid, t.path, "", t.count};
+    HS_RETURN_IF_FAILED(ai_file_ops_text(t.ops, u.ops));
+    ev->files.push_back(std::move(u));
+  }
+  ev->dropped = dropped;
+  ev->source = source;
+  if (dropped > 0) HS_TRACE_INFO(kComponent, "AI file activity: {} (process, file) pairs past the caps", dropped);
+  const std::set<std::int64_t> alive(members.begin(), members.end());
+  for (auto it = members_seen_.begin(); it != members_seen_.end();) {  // exited ones were reported once
+    it = alive.count(it->first) != 0 ? std::next(it) : members_seen_.erase(it);
+  }
+  members_new_ = false;
+  const SRESULT r = bus_.post(std::move(ev));
+  return r == SRESULT::NoOp ? SRESULT::Ok : r;
 }
 
 SRESULT AiWorkloadActor::inspect(std::int64_t pid, Known& out) {
@@ -213,7 +316,10 @@ SRESULT AiWorkloadActor::on_program(const Known& k, const char* source, std::int
   AiWorkloadInfo w;
   bool helper = false;
   const SRESULT r = tracker_.add_child(k.facts.pid, k.facts.ppid, k.facts.name, k.facts.path, w, helper);
-  if (r == SRESULT::Ok) return helper ? SRESULT::Ok : emit_tool(w, entry, source, now_ms);
+  if (r == SRESULT::Ok) {
+    HS_RETURN_IF_FAILED(note_member(entry, w, "member"));
+    return helper ? SRESULT::Ok : emit_tool(w, entry, source, now_ms);
+  }
   if (r == SRESULT::CapacityExceeded) return SRESULT::Ok;
   const SRESULT s = try_start(entry, now_ms);
   return s == SRESULT::NotFound ? SRESULT::Ok : s;
@@ -236,6 +342,7 @@ SRESULT AiWorkloadActor::try_start(Known& k, std::int64_t now_ms) {
   }
   if (HS_FAILED(r)) return SRESULT::Ok;  // AlreadyExists: a member after all
   if (cataloged && public_names_.size() < kMaxPublicNames) public_names_.insert(k.facts.name);
+  HS_RETURN_IF_FAILED(note_member(k, w, w.category));
   return emit_started(w, cls, k, cataloged, now_ms);
 }
 

@@ -202,3 +202,62 @@ TEST(ProcessGraphActor, AiWorkloadModules) {
   }
   (void)rt.stop();  // before the Subprocess goes
 }
+
+/// AI file activity (FR-24, --ai-files): files become nodes with an ai_file edge from the process that touched
+/// them, labelled with what it did; a workload process that exited since is kept as a "gone" node.
+TEST(ProcessGraphActor, AiFileActivity) {
+  Rig rig;
+  SystemClock clock;
+  Runtime rt{rig.bus};
+  auto snaps = std::make_shared<Collector<ProcessGraphSnapshot>>("snaps");
+  ProcessGraphOptions o;
+  o.first = std::chrono::milliseconds(800);
+  o.energy_impact = false;
+  auto actor = std::make_shared<ProcessGraphActor>(rig.bus, rig.factory, clock, o);
+  ASSERT_EQ(rt.add(snaps), SRESULT::Ok);
+  ASSERT_EQ(rt.add(actor), SRESULT::Ok);
+  ASSERT_EQ(rt.start(), SRESULT::Ok);
+  const std::int64_t me = getpid();
+  const std::int64_t gone = 999999;  // no such pid
+  std::shared_ptr<AiFileActivity> ev;
+  ASSERT_EQ(rig.factory.make<AiFileActivity>(ev), SRESULT::Ok);
+  ev->members = {AiMember{me, getppid(), "ieso_macos_tests", "Test Agent", "agent"},
+                 AiMember{gone, me, "git", "Test Agent", "member"}};
+  ev->files = {AiFileUse{me, "/tmp/ieso-ai/notes.md", "write,read", 3},
+               AiFileUse{gone, "/tmp/ieso-ai/notes.md", "read", 1}, AiFileUse{gone, "/tmp/ieso-ai/.git/HEAD", "read", 1}};
+  ev->source = "eslogger";
+  ASSERT_EQ(rig.bus.post(std::move(ev)), SRESULT::Ok);
+  for (int i = 0; i < 100 && count_of(*snaps) == 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  std::vector<std::shared_ptr<const ProcessGraphSnapshot>> got;
+  ASSERT_EQ(snaps->received(got), SRESULT::Ok);
+  ASSERT_FALSE(got.empty());
+  const std::string& json = got.front()->graph;
+  const std::string mine = "p:" + std::to_string(me);
+  EXPECT_NE(json.find(R"({"source":")" + mine + R"(","target":"f:/tmp/ieso-ai/notes.md","kind":"ai_file","label":"write,read","count":3})"),
+            std::string::npos);
+  EXPECT_NE(json.find(R"({"source":"p:999999","target":"f:/tmp/ieso-ai/.git/HEAD","kind":"ai_file","label":"read","count":1})"),
+            std::string::npos);
+  EXPECT_NE(json.find(R"({"source":")" + mine + R"(","target":"p:999999","kind":"parent")"), std::string::npos);
+  std::vector<GraphNode> procs;
+  ASSERT_EQ(graph_nodes_of_kind(json, "process", procs), SRESULT::Ok);
+  bool saw_gone = false;
+  for (const auto& n : procs) {
+    if (n.pid == gone) {
+      saw_gone = true;
+      EXPECT_TRUE(n.gone);
+      EXPECT_EQ(n.name, "git");
+      EXPECT_EQ(n.ai, "Test Agent");
+      EXPECT_EQ(n.ai_role, "member");
+    }
+    if (n.pid == me) EXPECT_EQ(n.ai, "Test Agent");
+  }
+  EXPECT_TRUE(saw_gone);
+  std::vector<GraphNode> files;
+  ASSERT_EQ(graph_nodes_of_kind(json, "file", files), SRESULT::Ok);
+  EXPECT_EQ(std::count_if(files.begin(), files.end(), [](const GraphNode& n) { return n.name == "/tmp/ieso-ai/notes.md"; }), 1)
+      << "one node per file";
+  (void)rt.stop();
+  ProcessGraph g2;  // the activity was used once
+  ASSERT_EQ(actor->snapshot(g2), SRESULT::Ok);
+  for (const auto& e : g2.edges) EXPECT_NE(e.kind, "ai_file");
+}

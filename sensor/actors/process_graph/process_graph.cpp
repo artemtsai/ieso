@@ -33,6 +33,7 @@ SRESULT ProcessGraphActor::on_start(ActorContext& ctx) {
   if (opts_.resolve_hosts) HS_RETURN_IF_FAILED(ReverseDns::Create(opts_.dns_cache, dns_));
   HS_RETURN_IF_FAILED(AiCatalog::Default(ai_catalog_));
   HS_RETURN_IF_FAILED(subscribe<AiWorkloadStarted>(ctx.bus, [this](const auto& e) { return on_ai(*e); }));
+  HS_RETURN_IF_FAILED(subscribe<AiFileActivity>(ctx.bus, [this](const auto& e) { return on_ai_files(*e); }));
   if (opts_.energy_impact) {
     const SRESULT e = EnergySampler::Create(opts_.period, std::min(opts_.period / 2, std::chrono::milliseconds(5000)),
                                             energy_);
@@ -54,6 +55,84 @@ SRESULT ProcessGraphActor::on_stop() {
 SRESULT ProcessGraphActor::on_ai(const AiWorkloadStarted& e) {
   if (ai_roots_.size() >= kMaxAiRoots && ai_roots_.count(e.pid) == 0) return SRESULT::Ok;  // pruned each pass
   ai_roots_[e.pid] = AiRoot{e.process, e.product, e.category};
+  return SRESULT::Ok;
+}
+
+SRESULT ProcessGraphActor::on_ai_files(const AiFileActivity& e) {
+  for (const auto& m : e.members) {
+    if (ai_members_.size() < opts_.ai_pending_files || ai_members_.count(m.pid) != 0) ai_members_[m.pid] = m;
+  }
+  for (const auto& f : e.files) {
+    std::uint32_t bits = 0;
+    std::size_t start = 0;
+    while (start <= f.ops.size()) {  // "write,read" -> bits; bounded by the string length
+      const auto comma = f.ops.find(',', start);
+      const std::string op = f.ops.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+      std::uint32_t bit = 0;
+      if (HS_SUCCEEDED(ai_file_op_bit(op, bit))) bits |= bit;
+      if (comma == std::string::npos) break;
+      start = comma + 1;
+    }
+    const auto key = std::make_pair(f.pid, f.path);
+    auto it = ai_files_.find(key);
+    if (it == ai_files_.end()) {
+      if (ai_files_.size() >= opts_.ai_pending_files) {
+        ++ai_files_dropped_;
+        continue;
+      }
+      it = ai_files_.emplace(key, std::make_pair(0u, std::int64_t{0})).first;
+    }
+    it->second.first |= bits;
+    it->second.second += f.count;
+  }
+  return SRESULT::Ok;
+}
+
+SRESULT ProcessGraphActor::add_ai_files(ProcessGraph& g) {
+  std::map<std::string, std::size_t> index;  // node id -> position
+  for (std::size_t i = 0; i < g.nodes.size(); ++i) index.emplace(g.nodes[i].id, i);
+  for (auto& n : g.nodes) {  // workload processes the roots' parent chains missed
+    if (n.kind != "process" || !n.ai.empty()) continue;
+    const auto m = ai_members_.find(n.pid);
+    if (m == ai_members_.end() || m->second.name != n.name) continue;
+    n.ai = m->second.product;
+    n.ai_role = m->second.role;
+  }
+  std::size_t new_files = 0;
+  std::size_t skipped = 0;
+  for (const auto& [key, val] : ai_files_) {
+    const std::string pid_id = "p:" + std::to_string(key.first);
+    if (index.count(pid_id) == 0) {  // exited since: keep it in this snapshot as a "gone" node
+      const auto m = ai_members_.find(key.first);
+      if (m == ai_members_.end()) {
+        ++skipped;
+        continue;
+      }
+      GraphNode gone{pid_id, "process", m->second.name, key.first, -1, {}, m->second.product, m->second.role, {},
+                     true};
+      index.emplace(pid_id, g.nodes.size());
+      g.nodes.push_back(std::move(gone));
+      const std::string parent = "p:" + std::to_string(m->second.ppid);
+      if (index.count(parent) != 0) g.edges.push_back(GraphEdge{parent, pid_id, "parent", "", 1});
+    }
+    const std::string fid = "f:" + key.second;
+    if (index.count(fid) == 0) {
+      if (new_files >= opts_.ai_file_nodes) {
+        ++skipped;
+        continue;
+      }
+      ++new_files;
+      index.emplace(fid, g.nodes.size());
+      g.nodes.push_back(GraphNode{fid, "file", key.second, 0, -1, {}, "", "", {}, false});
+    }
+    std::string ops;
+    HS_RETURN_IF_FAILED(ai_file_ops_text(val.first, ops));
+    g.edges.push_back(GraphEdge{pid_id, fid, "ai_file", ops, val.second});
+  }
+  g.truncated += skipped + static_cast<std::size_t>(ai_files_dropped_);
+  ai_members_.clear();
+  ai_files_.clear();
+  ai_files_dropped_ = 0;
   return SRESULT::Ok;
 }
 
@@ -199,6 +278,7 @@ SRESULT ProcessGraphActor::snapshot(ProcessGraph& out) {
   ProcessGraph g;
   HS_RETURN_IF_FAILED(build_process_graph(procs, opts_.graph, g));
   HS_RETURN_IF_FAILED(mark_ai(procs, now_ms, g));
+  HS_RETURN_IF_FAILED(add_ai_files(g));
   // One node per account that owns a process; the control plane draws the owner edges. A handful of nodes, so
   // outside the cap. Names of people's accounts are pseudonymized by the PII filter (FR-18).
   std::set<std::int64_t> uids;
@@ -215,7 +295,7 @@ SRESULT ProcessGraphActor::snapshot(ProcessGraph& out) {
   for (const std::int64_t uid : uids) {
     std::string name;
     if (HS_FAILED(user_name(uid, name))) name = "uid " + std::to_string(uid);
-    g.nodes.push_back(GraphNode{"u:" + std::to_string(uid), "user", name, 0, uid, {}, "", "", {}});
+    g.nodes.push_back(GraphNode{"u:" + std::to_string(uid), "user", name, 0, uid, {}, "", "", {}, false});
   }
   std::chrono::system_clock::time_point wall;
   HS_RETURN_IF_FAILED(clock_.now_system(wall));

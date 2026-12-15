@@ -101,7 +101,7 @@ nohup ${RUN[@]+"${RUN[@]}"} "$SENSOR" --target DemoApp --data-dir "$DATA" --log-
   --probe-key "$CERTS/probe-signing.pub.pem" --app-backend https://app-backend:9443/health \
   --demo-proxy http://localhost:8889 --app-backend-direct localhost:9443 \
   --identity-key "$CERTS/identity-hmac.key" --file-watch-policy "$POLICY" \
-  --system-wide --process-names plain --power-allowlist "${IESO_POWER_ALLOWLIST:-}" --process-graph --resolve-hosts --ai-workloads \
+  --system-wide --process-names plain --power-allowlist "${IESO_POWER_ALLOWLIST:-}" --process-graph --resolve-hosts --ai-workloads --ai-files \
   >"$DATA/sensor.log" 2>&1 &
 echo $! >"$DATA/sensor.pid"
 for _ in $(seq 1 30); do grep -q "backend reachable: online" "$DATA/sensor.log" 2>/dev/null && break; sleep 1; done

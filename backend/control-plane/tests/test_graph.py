@@ -408,3 +408,56 @@ def test_detection_watched_file(tmp_path):
         [{"source": e["source"], "target": e["target"]} for e in flat["edges"]]
     missing = client.get("/v1/admin/graph", params={"endpoint": "ep-demo", "detection": "nope", "table": "nodes"}).json()
     assert missing[0]["title"] == "no such detection"
+
+
+def test_files_switch_hides_file_objects(tmp_path):
+    """files=0 (the dashboard's "File objects: hide") drops every file node and its edges, the detection view too;
+    processes stay."""
+    client = _detection_graph(tmp_path)
+    shown = client.get("/v1/admin/graph", params={"endpoint": "ep-demo", "detection": "file-1"}).json()
+    hidden = client.get("/v1/admin/graph", params={"endpoint": "ep-demo", "detection": "file-1", "files": "0"}).json()
+    fid = "f:/Users/<user>/Secrets/plan.txt"
+    assert fid in {n["id"] for n in shown["nodes"]}
+    assert fid not in {n["id"] for n in hidden["nodes"]} and "p:20" in {n["id"] for n in hidden["nodes"]}
+    assert all(fid not in (e["source"], e["target"]) for e in hidden["edges"])
+
+
+def test_ai_files_table(tmp_path):
+    """FR-24 --ai-files: ai_file edges of each snapshot become rows of the "files touched by AI workloads" table,
+    one per (workload, process, file) over the range, ops merged strongest first; exited tools are marked."""
+    c = client(tmp_path)
+
+    def snap(ts, edges):
+        g = {"ts": ts, "nodes": [
+            {"id": "p:10", "kind": "process", "name": "claude", "pid": 10, "uid": 501, "ai": "Claude Code", "air": "agent"},
+            {"id": "p:12", "kind": "process", "name": "git", "pid": 12, "uid": -1, "ai": "Claude Code", "air": "member",
+             "gone": 1},
+            {"id": "f:/Users/<user>/p/main.py", "kind": "file", "name": "/Users/<user>/p/main.py"},
+            {"id": "f:/Users/<user>/p/.git/HEAD", "kind": "file", "name": "/Users/<user>/p/.git/HEAD"}],
+            "edges": edges}
+        return {"specversion": "1.0", "id": f"g{ts}", "source": "ieso://endpoint/ep-demo",
+                "type": "com.ieso.ProcessGraphSnapshot", "data": {"graph": json.dumps(g)}}
+
+    assert c.post("/v1/graph", headers=CERT, json=snap(T0, [
+        {"source": "p:10", "target": "f:/Users/<user>/p/main.py", "kind": "ai_file", "label": "read", "count": 2},
+        {"source": "p:12", "target": "f:/Users/<user>/p/.git/HEAD", "kind": "ai_file", "label": "read", "count": 1},
+        {"source": "p:10", "target": "p:12", "kind": "parent", "label": "", "count": 1}])).status_code == 200
+    assert c.post("/v1/graph", headers=CERT, json=snap(T0 + 60_000, [
+        {"source": "p:10", "target": "f:/Users/<user>/p/main.py", "kind": "ai_file", "label": "write,read",
+         "count": 3}])).status_code == 200
+    rows = c.get("/v1/admin/graph/ai_files", params={"endpoint": "ep-demo", "start": T0 - 1, "end": T0 + 120_000}).json()
+    by_file = {r["file"]: r for r in rows}
+    main = by_file["/Users/<user>/p/main.py"]
+    assert main["ops"] == "write,read" and main["count"] == 5 and main["workload"] == "Claude Code"
+    assert main["time"] == T0 + 60_000 and main["first"] == T0 and main["exited"] == ""
+    head = by_file["/Users/<user>/p/.git/HEAD"]
+    assert head["process"] == "git" and head["exited"] == "yes"
+    assert [r["file"] for r in rows][0] == "/Users/<user>/p/main.py", "latest first"
+    only = c.get("/v1/admin/graph/ai_files", params={"endpoint": "ep-demo", "start": T0 - 1, "end": T0 + 120_000,
+                                                      "match": "GIT"}).json()
+    assert [r["file"] for r in only] == ["/Users/<user>/p/.git/HEAD"]
+    empty = c.get("/v1/admin/graph/ai_files", params={"endpoint": "ep-demo", "start": 1, "end": 2}).json()
+    assert len(empty) == 1 and empty[0]["count"] == 0 and "--ai-files" in empty[0]["file"]
+    nodes = {n["id"]: n for n in c.get("/v1/admin/graph", params={"endpoint": "ep-demo", "at": T0 + 1,
+                                                                    "table": "nodes"}).json()}
+    assert nodes["p:12"]["subtitle"] == "pid 12 · exited"

@@ -261,6 +261,13 @@ SRESULT AiInferenceObserved::fields(Fields& out) const {
   return add(out, "scope", scope);
 }
 
+SRESULT AiFileActivity::fields(Fields& out) const {  // internal: counts only, for traces and tests
+  HS_RETURN_IF_FAILED(add(out, "members", static_cast<std::int64_t>(members.size())));
+  HS_RETURN_IF_FAILED(add(out, "files", static_cast<std::int64_t>(files.size())));
+  HS_RETURN_IF_FAILED(add(out, "dropped", dropped));
+  return add(out, "source", source);
+}
+
 SRESULT DiagnosticEscalationRequested::fields(Fields& out) const {
   HS_RETURN_IF_FAILED(add(out, "reason", reason));
   HS_RETURN_IF_FAILED(add(out, "subsystem", subsystem));

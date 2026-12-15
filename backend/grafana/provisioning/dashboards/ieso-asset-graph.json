@@ -58,7 +58,7 @@
         "name": "kinds",
         "label": "Edges",
         "type": "custom",
-        "query": "owner,parent,unix,pipe,loopback,network,file",
+        "query": "owner,parent,unix,pipe,loopback,network,file,ai_file",
         "multi": true,
         "includeAll": true,
         "allValue": "",
@@ -68,16 +68,45 @@
             "unix",
             "pipe",
             "loopback",
-            "network"
+            "network",
+            "ai_file"
           ],
           "value": [
             "owner",
             "unix",
             "pipe",
             "loopback",
-            "network"
+            "network",
+            "ai_file"
           ]
-        }
+        },
+        "description": "Edge kinds shown. ai_file: a file an AI workload process touched since the previous snapshot (FR-24, sensor --ai-files), labelled with what it did."
+      },
+      {
+        "name": "files",
+        "label": "File objects",
+        "type": "custom",
+        "query": "show : 1,hide : 0",
+        "hide": 0,
+        "multi": false,
+        "includeAll": false,
+        "current": {
+          "text": "hide",
+          "value": "0"
+        },
+        "options": [
+          {
+            "text": "show",
+            "value": "1",
+            "selected": false
+          },
+          {
+            "text": "hide",
+            "value": "0",
+            "selected": true
+          }
+        ],
+        "description": "Show or hide file nodes (watched files, files AI workloads touch) and their edges, the detection view included."
       },
       {
         "name": "ipc_only",
@@ -744,6 +773,10 @@
               {
                 "key": "detection",
                 "value": "$detection"
+              },
+              {
+                "key": "files",
+                "value": "$files"
               }
             ]
           },
@@ -993,6 +1026,10 @@
               {
                 "key": "detection",
                 "value": "$detection"
+              },
+              {
+                "key": "files",
+                "value": "$files"
               }
             ]
           },
@@ -1291,6 +1328,10 @@
               {
                 "key": "detection",
                 "value": "$detection"
+              },
+              {
+                "key": "files",
+                "value": "$files"
               }
             ]
           },
@@ -1404,6 +1445,261 @@
       "options": {
         "showHeader": true,
         "cellHeight": "sm"
+      }
+    },
+    {
+      "id": 12,
+      "type": "table",
+      "title": "Files touched by AI workloads",
+      "datasource": {
+        "type": "yesoreyeram-infinity-datasource",
+        "uid": "ieso-api"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 34,
+        "w": 24,
+        "h": 12
+      },
+      "description": "Every file an AI workload process (agent, app, runtime, MCP server, or a tool they ran) touched in the dashboard's time range: what it did (create, write, read, delete, rename, truncate; open = held open, seen by polling without root), how often, first and last seen. Needs the sensor's --ai-files. The Focus process box filters by workload, process or path.",
+      "targets": [
+        {
+          "refId": "ai_files",
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "ieso-api"
+          },
+          "type": "json",
+          "source": "url",
+          "parser": "backend",
+          "format": "table",
+          "url": "http://control-plane:8000/v1/admin/graph/ai_files",
+          "url_options": {
+            "method": "GET",
+            "params": [
+              {
+                "key": "endpoint",
+                "value": "$endpoint"
+              },
+              {
+                "key": "start",
+                "value": "${__from}"
+              },
+              {
+                "key": "end",
+                "value": "${__to}"
+              },
+              {
+                "key": "match",
+                "value": "$process"
+              }
+            ]
+          },
+          "root_selector": "",
+          "columns": [
+            {
+              "selector": "time",
+              "text": "Last seen",
+              "type": "timestamp_epoch"
+            },
+            {
+              "selector": "workload",
+              "text": "Workload",
+              "type": "string"
+            },
+            {
+              "selector": "process",
+              "text": "Process",
+              "type": "string"
+            },
+            {
+              "selector": "file",
+              "text": "File",
+              "type": "string"
+            },
+            {
+              "selector": "ops",
+              "text": "What",
+              "type": "string"
+            },
+            {
+              "selector": "count",
+              "text": "Events",
+              "type": "number"
+            },
+            {
+              "selector": "exited",
+              "text": "Exited",
+              "type": "string"
+            },
+            {
+              "selector": "first",
+              "text": "First seen",
+              "type": "timestamp_epoch"
+            }
+          ]
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "filterable": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Last seen"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 170
+              },
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "First seen"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 170
+              },
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Workload"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 160
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Process"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 140
+              },
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Focus the graph on ${__data.fields.Process}",
+                    "url": "/d/ieso-asset-graph/ieso-asset-graph?orgId=1&${endpoint:queryparam}&var-process=${__data.fields.Process}&${__url_time_range}"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "What"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 160
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "regex",
+                    "options": {
+                      "pattern": "^(delete|rename).*",
+                      "result": {
+                        "color": "red",
+                        "index": 0
+                      }
+                    }
+                  },
+                  {
+                    "type": "regex",
+                    "options": {
+                      "pattern": "^(create|write|truncate).*",
+                      "result": {
+                        "color": "orange",
+                        "index": 1
+                      }
+                    }
+                  },
+                  {
+                    "type": "regex",
+                    "options": {
+                      "pattern": ".*",
+                      "result": {
+                        "color": "text",
+                        "index": 2
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Events"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 80
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Exited"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 70
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "sortBy": [
+          {
+            "displayName": "Last seen",
+            "desc": true
+          }
+        ]
       }
     }
   ],
