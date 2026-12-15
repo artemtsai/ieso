@@ -44,6 +44,19 @@
         "description": "Set by clicking a report; clear it to show every report's evidence chain."
       },
       {
+        "name": "detection",
+        "label": "Detection filter",
+        "type": "textbox",
+        "query": "",
+        "hide": 0,
+        "current": {
+          "text": "",
+          "value": ""
+        },
+        "options": [],
+        "description": "Set from a graph node's menu: an incident id or a process name. Clear it to show every detection."
+      },
+      {
         "name": "people_only",
         "label": "People only (hide system accounts)",
         "type": "custom",
@@ -333,7 +346,7 @@
     {
       "id": 21,
       "type": "table",
-      "title": "Detections (who was affected)",
+      "title": "Detections (who was affected) ${detection}",
       "datasource": {
         "type": "loki",
         "uid": "loki"
@@ -352,7 +365,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "{service_name=\"ieso-detections\", service_instance_id=~\"$endpoint\"} | event_type=\"com.ieso.Detection\"",
+          "expr": "{service_name=\"ieso-detections\", service_instance_id=~\"$endpoint\"} | event_type=\"com.ieso.Detection\" |= \"$detection\"",
           "queryType": "range"
         }
       ],
@@ -1552,6 +1565,26 @@
               "selector": "detail__incident",
               "text": "detail__incident",
               "type": "string"
+            },
+            {
+              "selector": "detail__detection",
+              "text": "detail__detection",
+              "type": "string"
+            },
+            {
+              "selector": "detail__detection_title",
+              "text": "detail__detection_title",
+              "type": "string"
+            },
+            {
+              "selector": "detail__det_from",
+              "text": "detail__det_from",
+              "type": "number"
+            },
+            {
+              "selector": "detail__det_to",
+              "text": "detail__det_to",
+              "type": "number"
             }
           ]
         },
@@ -1658,8 +1691,8 @@
               "url": "/d/ieso-asset-graph/ieso-asset-graph?orgId=1&${endpoint:queryparam}&var-process=${__data.fields.detail__name}&${__url_time_range}"
             },
             {
-              "title": "Detections for ${__data.fields.detail__name}",
-              "url": "/d/ieso-endpoint/ieso-endpoint-timeline?orgId=1&var-endpoint=${endpoint}&${__url_time_range}"
+              "title": "${__data.fields.detail__detection_title}",
+              "url": "/d/ieso-endpoint/ieso-endpoint?orgId=1&${endpoint:queryparam}&var-detection=${__data.fields.detail__detection}&from=${__data.fields.detail__det_from}&to=${__data.fields.detail__det_to}&viewPanel=panel-21"
             }
           ]
         },

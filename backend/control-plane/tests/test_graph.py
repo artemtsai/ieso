@@ -255,3 +255,16 @@ def test_node_icons():
     assert n["f:/Users/<user>/a.txt"]["icon"] == "file-alt" and n["f:/Users/<user>/a.txt"]["title"] == "a.txt"
     assert n["u:501"]["icon"] == "user"
     assert len({n[k]["color"] for k in n}) == 4
+
+
+def test_detection_link_fields():
+    """A red node's menu opens its latest detection (by incident id, time range around it); others their process."""
+    g = {"ts": T0, "nodes": [{"id": "p:1", "kind": "process", "name": "Notes", "pid": 1, "uid": 501},
+                             {"id": "p:2", "kind": "process", "name": "helper", "pid": 2, "uid": 501}],
+         "edges": [{"source": "p:1", "target": "p:2", "kind": "unix", "label": "", "count": 1}]}
+    incs = [{"id": "older", "time": iso(T0 - 600_000), "kind": "crash", "data": {"process": "Notes", "pid": 1}},
+            {"id": "newer", "time": iso(T0 - 60_000), "kind": "hang", "data": {"process": "Notes", "pid": 1}}]
+    n = {x["id"]: x for x in flatten_graph(g, incs)["nodes"]}
+    assert n["p:1"]["detail__detection"] == "newer" and n["p:1"]["detail__detection_title"].startswith("Open the detection: hang")
+    assert n["p:1"]["detail__det_from"] < T0 - 60_000 < n["p:1"]["detail__det_to"]
+    assert n["p:2"]["detail__detection"] == "helper" and n["p:2"]["detail__detection_title"] == "Detections for helper"

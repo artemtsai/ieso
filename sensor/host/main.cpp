@@ -475,6 +475,7 @@ ieso::SRESULT run_agent(const Args& args) {
 
   IdentityStamping identity;  // FR-18: pseudonymous user/group refs on detections, only with a tenant key
   identity.plain_process_names = args.plain_process_names;
+  identity.target_name = args.target;  // the watched app, named on its incidents (detections show it)
   if (!args.identity_key.empty()) {
     HS_RETURN_IF_FAILED(load_identity_key(args.identity_key, identity.key));
     identity.source = std::make_shared<macos::MacosIdentitySource>();

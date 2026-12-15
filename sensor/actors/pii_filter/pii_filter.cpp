@@ -39,6 +39,7 @@ SRESULT PiiFilter::sanitize(const Event& ev, std::shared_ptr<CloudEventSanitized
   }
   Fields fields;
   HS_RETURN_IF_FAILED(ev.fields(fields));
+  HS_RETURN_IF_FAILED(name_target(ev, fields));
   HS_RETURN_IF_FAILED(stamp(ev, fields));
   HS_RETURN_IF_FAILED(process_names(ev, fields));
   for (Field& f : fields) {
@@ -202,6 +203,23 @@ SRESULT PiiFilter::process_names(const Event& ev, Fields& fields) const {
     out.push_back(std::move(f));
   }
   fields = std::move(out);
+  return SRESULT::Ok;
+}
+
+SRESULT PiiFilter::name_target(const Event& ev, Fields& fields) const {
+  const std::string& target = identity_.target_name;
+  if (ev.hdr.cls != EventClass::Incident || target.empty() || target == "*") return SRESULT::Ok;
+  Field* process = nullptr;
+  for (Field& f : fields) {
+    const bool text = std::holds_alternative<std::string>(f.value);
+    if (f.key == "scope" && text && std::get<std::string>(f.value) == "system") return SRESULT::Ok;
+    if (f.key == "process") process = &f;
+  }
+  if (process == nullptr) {
+    fields.push_back({"process", FieldValue{target}, false, false});
+  } else if (!std::holds_alternative<std::string>(process->value) || std::get<std::string>(process->value).empty()) {
+    process->value = target;
+  }
   return SRESULT::Ok;
 }
 

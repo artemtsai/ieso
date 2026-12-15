@@ -459,3 +459,34 @@ TEST(PiiFilterProcessNames, GraphUsersFromBuilder) {
   EXPECT_NE(env->data_json.find(R"(\"name\":\"nobody\")"), std::string::npos) << env->data_json;
   EXPECT_EQ(env->data_json.find("alice"), std::string::npos) << env->data_json;
 }
+
+/// The watched app's incidents carry no name of their own: the filter stamps --target as "process", so detections
+/// name it. Other processes' events and events that already name one are left alone.
+TEST(PiiFilterTargetName, StampsTheWatchedApp) {
+  Rig rig;
+  IdentityStamping named;
+  named.target_name = "DemoApp";
+  PiiFilter f(rig.bus, rig.factory, Redactor("salt"), named);
+  std::shared_ptr<CloudEventSanitized> env;
+
+  std::shared_ptr<ProcessHangDetected> hang;  // no process field at all
+  ASSERT_EQ(rig.factory.make<ProcessHangDetected>(hang), SRESULT::Ok);
+  hang->pid = 42;
+  ASSERT_EQ(f.sanitize(*hang, env), SRESULT::Ok);
+  EXPECT_NE(env->data_json.find(R"("process":"DemoApp")"), std::string::npos) << env->data_json;
+
+  std::shared_ptr<ProcessCrashDetected> crash;  // target crash: an empty process
+  ASSERT_EQ(rig.factory.make<ProcessCrashDetected>(crash), SRESULT::Ok);
+  crash->pid = 42;
+  ASSERT_EQ(f.sanitize(*crash, env), SRESULT::Ok);
+  EXPECT_NE(env->data_json.find(R"("process":"DemoApp")"), std::string::npos) << env->data_json;
+
+  crash->scope = "system";  // another process: not the target, whatever its name
+  crash->process = "Safari";
+  ASSERT_EQ(f.sanitize(*crash, env), SRESULT::Ok);
+  EXPECT_EQ(env->data_json.find("DemoApp"), std::string::npos) << env->data_json;
+
+  PiiFilter unnamed(rig.bus, rig.factory, Redactor("salt"), IdentityStamping{});
+  ASSERT_EQ(unnamed.sanitize(*hang, env), SRESULT::Ok);
+  EXPECT_EQ(env->data_json.find("DemoApp"), std::string::npos);
+}

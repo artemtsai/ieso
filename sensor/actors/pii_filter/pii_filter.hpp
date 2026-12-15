@@ -35,6 +35,10 @@ struct IdentityStamping {
   ///        (`--process-names plain`). Otherwise they become keyed hashes ("proc-<12 hex>", or "unmanaged process"
   ///        without a key) and their crash backtraces are dropped, since frames name images.
   bool plain_process_names = false;
+  /// @brief The watched app's name (`--target`): stamped as `process` on its incidents, which carry no name of their
+  ///        own (hang, dialog, behavior; crash and resource with an empty one). Not identity: the tenant's
+  ///        business app, already in crash signatures. Empty or "*" = not stamped.
+  std::string target_name;
 };
 
 /**
@@ -134,6 +138,14 @@ class PiiFilter final : public Actor {
    * @note 24 hex chars, not 32: the redactor treats runs of 32+ hex chars as secrets.
    */
   SRESULT user_alias(const GraphNode& user, std::string& out) const;
+
+  /**
+   * @brief Names the watched app on its incidents: sets an empty or missing `process` to target_name.
+   * @param[in] ev Event. @param[in,out] fields Its fields.
+   * @return SRESULT::Ok.
+   * @note System-scope events (other processes) and events that already name a process are left alone.
+   */
+  SRESULT name_target(const Event& ev, Fields& fields) const;
 
   /**
    * @brief Pseudonymizes other processes' names in a system-scope event (unless the opt-in is on).

@@ -220,6 +220,18 @@ def is_person_uid(uid: Any) -> bool:
     return isinstance(uid, int) and 500 <= uid <= 0x7FFFFFFF
 
 
+def detection_link(inc: Optional[dict], name: str, ts: int) -> dict:
+    """Node-menu fields for "open in Detections": a node's latest incident (filter = its id, range around it),
+    or, without one, its process name over the day before the snapshot."""
+    if inc and inc.get("id"):
+        t = iso_ms(inc.get("time", "")) or ts
+        at = datetime.fromtimestamp(t / 1000, timezone.utc).strftime("%H:%M UTC")
+        return {"detail__detection": inc["id"], "detail__detection_title": f"Open the detection: {inc['kind']} at {at}",
+                "detail__det_from": t - 30 * 60_000, "detail__det_to": t + 15 * 60_000}
+    return {"detail__detection": name, "detail__detection_title": f"Detections for {name}" if name else "Detections",
+            "detail__det_from": ts - GRAPH_RETENTION_MS, "detail__det_to": ts + 5 * 60_000}
+
+
 def node_title(name: str, kind: str, links: int) -> str:
     """Line under a node: the name for icon nodes (a file by its basename), the link count for processes."""
     if kind == "process":
@@ -258,6 +270,14 @@ def flatten_graph(graph: dict, incidents: list[dict], kinds: Optional[set] = Non
     hot_names = {i["data"].get("process") for i in incidents if i["data"].get("process")}
     hot_ids = {i for i, n in nodes.items() if n.get("kind") == "process"
                and (int(n.get("pid") or 0) in hot_pids or n.get("name") in hot_names)}
+    latest: dict[str, dict] = {}  # node id -> its latest incident with a detection (the node menu opens it)
+    for inc in sorted((i for i in incidents if i.get("kind") in DETECTION_KINDS), key=lambda i: i.get("time", "")):
+        d = inc["data"]
+        for i in hot_ids:
+            n = nodes[i]
+            if int(n.get("pid") or 0) == int(d.get("pid") or -1) or (d.get("process") and n.get("name") == d["process"]):
+                latest[i] = inc
+    ts = int(graph.get("ts") or 0)
     system_procs = {i for i, n in nodes.items() if n.get("kind") == "process" and not is_person_uid(n.get("uid"))} \
         if user_processes else set()
     edges = [e for e in graph.get("edges", []) if (not kinds or e["kind"] in kinds)
@@ -313,7 +333,8 @@ def flatten_graph(graph: dict, incidents: list[dict], kinds: Optional[set] = Non
             "detail__name": name, "detail__links": links,
             "color": NODE_COLORS["incident"] if hot else NODE_COLORS.get(kind, "#5794F2"),
             "detail__kind": kind, "detail__uid": str(n.get("uid", "")) if kind in ("process", "user") else "",
-            "detail__incident": "yes" if hot else "no"})  # one type per column: Grafana's parsers require it
+            "detail__incident": "yes" if hot else "no",  # one type per column: Grafana's parsers require it
+            **detection_link(latest.get(i), name, ts)})
     out_edges = [{"id": f"e{k}", "source": e["source"], "target": e["target"],
                   "mainstat": e["kind"] + (" " + e["label"] if e.get("label") else "")
                   + (f" x{e['count']}" if int(e.get("count") or 1) > 1 else ""),
@@ -327,7 +348,8 @@ def placeholder_graph(why: str) -> dict:
     is required"), because Infinity drops every column of an empty array."""
     node = {"id": "none", "mainstat": "no data", "secondarystat": "", "title": why, "subtitle": "",
             "detail__name": why, "detail__links": 0, "icon": "", "nodeRadius": DEFAULT_NODE_RADIUS,
-            "color": "#8E8E8E", "detail__kind": "none", "detail__uid": "", "detail__incident": "no"}
+            "color": "#8E8E8E", "detail__kind": "none", "detail__uid": "", "detail__incident": "no",
+            **detection_link(None, "", int(time.time() * 1000))}
     edge = {"id": "e-none", "source": "none", "target": "none", "mainstat": "", "color": "#8E8E8E",
             "detail__kind": "none"}
     return {"ts": 0, "truncated": 0, "nodes": [node], "edges": [edge]}
@@ -807,9 +829,9 @@ class Index:
     def incidents_between(self, endpoint: str, start_iso: str, end_iso: str) -> list[dict]:
         with self._lock:
             rows = self._db.execute(
-                "SELECT kind, data FROM events WHERE endpoint = ? AND time >= ? AND time <= ? AND kind != 'bundle'",
-                (endpoint, start_iso, end_iso)).fetchall()
-        return [{"kind": r["kind"], "data": json.loads(r["data"])} for r in rows]
+                "SELECT id, time, kind, data FROM events WHERE endpoint = ? AND time >= ? AND time <= ? "
+                "AND kind != 'bundle'", (endpoint, start_iso, end_iso)).fetchall()
+        return [{"id": r["id"], "time": r["time"], "kind": r["kind"], "data": json.loads(r["data"])} for r in rows]
 
     def stats(self) -> dict[str, int]:
         with self._lock:
