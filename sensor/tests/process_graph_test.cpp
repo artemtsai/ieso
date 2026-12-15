@@ -164,3 +164,101 @@ TEST(ProcessGraph, FileNoise) {
   ASSERT_EQ(files.size(), 2u);  // only report.pdf (Chrome + Backup Agent); Cookies is Chrome-only; .pak is bundle
   for (const auto& e : files) EXPECT_EQ(e.target, "f:/Users/alice/Documents/report.pdf");
 }
+
+/// Rates from two passes; a counter that went backwards (a reused pid) or was not read gives -1.
+TEST(ProcessGraph, Metrics) {
+  ProcCounters a;
+  a.cpu_ns = 1'000'000'000;
+  a.mem_bytes = 100;
+  a.disk_read = 1000;
+  a.disk_written = 0;
+  a.net_in = 500;
+  a.net_out = 500;
+  ProcCounters b = a;
+  b.cpu_ns += 500'000'000;  // half a second of CPU in one second: 50 %
+  b.mem_bytes = 200;
+  b.disk_read += 4096;
+  b.net_in = 100;           // went backwards: a new process with the same pid
+  b.net_out = -1;           // not read
+  ProcMetrics m;
+  ASSERT_EQ(proc_metrics(a, b, 1000, m), SRESULT::Ok);
+  EXPECT_EQ(m.cpu_centi, 5000);
+  EXPECT_EQ(m.mem_bytes, 200);
+  EXPECT_EQ(m.disk_read_bps, 4096);
+  EXPECT_EQ(m.disk_write_bps, 0);
+  EXPECT_EQ(m.net_in_bps, -1);
+  EXPECT_EQ(m.net_out_bps, -1);
+  EXPECT_EQ(proc_metrics(a, b, 0, m), SRESULT::InvalidArgument);
+  EXPECT_EQ(m.gpu_centi, -1);  // GPU and energy not read: unknown
+  EXPECT_EQ(m.power_mw, -1);
+}
+
+/// GPU time like CPU time; billed energy as mW; Intel's billed energy of 0 is no reading, not 0 W.
+TEST(ProcessGraph, GpuAndPowerMetrics) {
+  ProcCounters a;
+  a.gpu_ns = 2'000'000'000;
+  a.energy_nj = 1'000'000'000;
+  ProcCounters b = a;
+  b.gpu_ns += 250'000'000;      // a quarter second of GPU in one second: 25 %
+  b.energy_nj += 1'500'000'000;  // 1.5 J in one second: 1500 mW
+  ProcMetrics m;
+  ASSERT_EQ(proc_metrics(a, b, 1000, m), SRESULT::Ok);
+  EXPECT_EQ(m.gpu_centi, 2500);
+  EXPECT_EQ(m.power_mw, 1500);
+  b.gpu_ns = 1;  // went backwards: pid reused
+  b.energy_nj = -1;
+  ASSERT_EQ(proc_metrics(a, b, 1000, m), SRESULT::Ok);
+  EXPECT_EQ(m.gpu_centi, -1);
+  EXPECT_EQ(m.power_mw, -1);
+}
+
+/// The GPU, power and Energy Impact keys round-trip through the snapshot JSON.
+TEST(ProcessGraph, GpuPowerInJson) {
+  ProcRecord p = P(42, 0, "Robot");
+  p.metrics.gpu_centi = 1234;
+  p.metrics.power_mw = 800;
+  p.metrics.energy_impact_centi = 2345;
+  ProcessGraph g;
+  ASSERT_EQ(build_process_graph({p}, GraphOptions{}, g), SRESULT::Ok);
+  std::string json;
+  ASSERT_EQ(process_graph_json(g, 1, json), SRESULT::Ok);
+  EXPECT_NE(json.find(R"("gpu":1234,"pw":800,"ei":2345)"), std::string::npos) << json;
+  std::vector<GraphNode> back;
+  ASSERT_EQ(graph_nodes_of_kind(json, "process", back), SRESULT::Ok);
+  ASSERT_EQ(back.size(), 1u);
+  EXPECT_EQ(back[0].metrics.gpu_centi, 1234);
+  EXPECT_EQ(back[0].metrics.power_mw, 800);
+  EXPECT_EQ(back[0].metrics.energy_impact_centi, 2345);
+}
+
+/// nettop lines: the header is skipped; names may contain dots and commas.
+TEST(ProcessGraph, Nettop) {
+  std::vector<std::pair<std::int64_t, std::int64_t>> in, out;
+  ASSERT_EQ(parse_nettop(",bytes_in,bytes_out,\nlaunchd.1,0,0,\ncom.apple.WebKit.Networking.51875,43461909,20709136,\n"
+                         "Weird, Name.77,5,6,\ngarbage\n",
+                         in, out),
+            SRESULT::Ok);
+  ASSERT_EQ(in.size(), 3u);
+  EXPECT_EQ(in[1].first, 51875);
+  EXPECT_EQ(in[1].second, 43461909);
+  EXPECT_EQ(out[1].second, 20709136);
+  EXPECT_EQ(in[2].first, 77);
+}
+
+/// Metrics survive the JSON and the PII filter's renames (which parse and re-serialize the graph).
+TEST(ProcessGraph, MetricsInJson) {
+  ProcRecord p = P(5, 0, "Notes");
+  p.metrics.cpu_centi = 1234;
+  p.metrics.mem_bytes = 1 << 20;
+  p.metrics.net_out_bps = 0;
+  ProcessGraph g;
+  ASSERT_EQ(build_process_graph({p}, GraphOptions{}, g), SRESULT::Ok);
+  std::string json;
+  ASSERT_EQ(process_graph_json(g, 1, json), SRESULT::Ok);
+  EXPECT_NE(json.find(R"("cpu":1234,"mem":1048576,"no":0)"), std::string::npos) << json;
+  EXPECT_EQ(json.find(R"("dr")"), std::string::npos);  // unknown: left out
+  std::string renamed;
+  ASSERT_EQ(graph_rename_processes(json, {"Notes"}, {"proc-abc"}, renamed), SRESULT::Ok);
+  EXPECT_NE(renamed.find(R"("name":"proc-abc")"), std::string::npos);
+  EXPECT_NE(renamed.find(R"("cpu":1234)"), std::string::npos) << renamed;
+}

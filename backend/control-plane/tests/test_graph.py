@@ -265,6 +265,42 @@ def test_detection_link_fields():
     incs = [{"id": "older", "time": iso(T0 - 600_000), "kind": "crash", "data": {"process": "Notes", "pid": 1}},
             {"id": "newer", "time": iso(T0 - 60_000), "kind": "hang", "data": {"process": "Notes", "pid": 1}}]
     n = {x["id"]: x for x in flatten_graph(g, incs)["nodes"]}
-    assert n["p:1"]["detail__detection"] == "newer" and n["p:1"]["detail__detection_title"].startswith("Open the detection: hang")
-    assert n["p:1"]["detail__det_from"] < T0 - 60_000 < n["p:1"]["detail__det_to"]
-    assert n["p:2"]["detail__detection"] == "helper" and n["p:2"]["detail__detection_title"] == "Detections for helper"
+    assert n["p:1"]["link_detection"] == "newer" and n["p:1"]["link_detection_title"].startswith("Open the detection: hang")
+    assert n["p:1"]["link_det_from"] < T0 - 60_000 < n["p:1"]["link_det_to"]
+    assert n["p:2"]["link_detection"] == "helper" and n["p:2"]["link_detection_title"] == "Detections for helper"
+
+
+def test_node_metrics():
+    """A process node's menu shows CPU, memory, disk and network; unknown values say n/a; other nodes are blank."""
+    g = {"ts": 1, "nodes": [{"id": "p:1", "kind": "process", "name": "Notes", "pid": 1, "uid": 501,
+                             "cpu": 1234, "mem": 512 * 1024 * 1024, "dr": 1536, "dw": 0, "ni": 2048, "no": 10},
+                            {"id": "p:2", "kind": "process", "name": "new", "pid": 2, "uid": 501, "mem": 4096},
+                            {"id": "r/1.2.3.4", "kind": "remote", "name": "1.2.3.4"}],
+         "edges": [{"source": "p:1", "target": "p:2", "kind": "unix", "label": "", "count": 1},
+                   {"source": "p:1", "target": "r/1.2.3.4", "kind": "network", "label": ":443", "count": 1}]}
+    n = {x["id"]: x for x in flatten_graph(g, [])["nodes"]}
+    assert n["p:1"]["detail__cpu"] == "12.3 %" and n["p:1"]["detail__memory"] == "512.0 MB"
+    assert n["p:1"]["detail__disk"] == "read 1.5 KB/s · write 0 B/s"
+    assert n["p:1"]["detail__network"] == "in 2.0 KB/s · out 10 B/s"
+    assert n["p:2"]["detail__cpu"].startswith("n/a") and n["p:2"]["detail__memory"] == "4.0 KB"
+    assert n["p:2"]["detail__network"] == "n/a"
+    assert n["r/1.2.3.4"]["detail__cpu"] == ""
+
+
+def test_node_gpu_and_power():
+    """GPU as % of a GPU; power as watts (Apple silicon) and/or the Energy Impact score; n/a when unknown."""
+    g = {"ts": 1, "nodes": [{"id": "p:1", "kind": "process", "name": "Robot", "pid": 1, "uid": 501,
+                             "gpu": 2500, "pw": 1500, "ei": 2345},
+                            {"id": "p:2", "kind": "process", "name": "intel", "pid": 2, "uid": 501, "gpu": 0, "ei": 120},
+                            {"id": "p:3", "kind": "process", "name": "low", "pid": 3, "uid": 501, "pw": 80},
+                            {"id": "p:4", "kind": "process", "name": "none", "pid": 4, "uid": 501, "gpu": -1},
+                            {"id": "r/1.2.3.4", "kind": "remote", "name": "1.2.3.4"}],
+         "edges": [{"source": "p:1", "target": "p:2", "kind": "unix", "label": "", "count": 1},
+                   {"source": "p:3", "target": "p:4", "kind": "unix", "label": "", "count": 1},
+                   {"source": "p:1", "target": "r/1.2.3.4", "kind": "network", "label": ":443", "count": 1}]}
+    n = {x["id"]: x for x in flatten_graph(g, [])["nodes"]}
+    assert n["p:1"]["detail__gpu"] == "25.0 %" and n["p:1"]["detail__power"] == "1.50 W · energy impact 23.4"
+    assert n["p:2"]["detail__gpu"] == "0.0 %" and n["p:2"]["detail__power"] == "energy impact 1.2"
+    assert n["p:3"]["detail__power"] == "80 mW"
+    assert n["p:4"]["detail__gpu"] == "n/a" and n["p:4"]["detail__power"] == "n/a"
+    assert n["r/1.2.3.4"]["detail__gpu"] == "" and n["r/1.2.3.4"]["detail__power"] == ""

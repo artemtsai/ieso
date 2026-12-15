@@ -11,12 +11,15 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <map>
+#include <utility>
 #include <memory>
 
 #include "ieso/core/actor.hpp"
 #include "ieso/core/clock.hpp"
 #include "ieso/core/event_factory.hpp"
 #include "ieso/core/process_graph.hpp"
+#include "ieso/macos/gpu_power.hpp"
 #include "ieso/macos/reverse_dns.hpp"
 #include "ontology/events.hpp"
 
@@ -32,6 +35,8 @@ struct ProcessGraphOptions {
   /// cached (a host is named from the next snapshot on). Names can reveal visited sites: off by default.
   bool resolve_hosts = false;
   std::size_t dns_cache = 4096;               ///< Reverse-DNS answers kept.
+  /// Energy Impact per process from powermetrics (root only; a 5 s sample per period on a worker thread).
+  bool energy_impact = true;
 };
 
 /**
@@ -69,6 +74,11 @@ class ProcessGraphActor final : public Actor {
   std::int64_t next_ms_ = 0;       ///< When the next pass is due (steady ms).
   bool skip_next_ = false;         ///< The last pass was too slow.
   std::unique_ptr<ReverseDns> dns_;  ///< Host names (resolve_hosts only).
+  /// Each process's counters at the previous pass (pid -> steady ms, counters), for the rates.
+  std::map<std::int64_t, std::pair<std::int64_t, ProcCounters>> prev_;
+  bool net_warned_ = false;          ///< nettop failure traced once.
+  bool gpu_warned_ = false;          ///< GPU read failure traced once.
+  std::unique_ptr<EnergySampler> energy_;  ///< Energy Impact (root and energy_impact only).
 };
 
 }  // namespace ieso::macos

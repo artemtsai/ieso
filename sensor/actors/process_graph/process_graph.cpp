@@ -4,6 +4,7 @@
  */
 #include "process_graph/process_graph.hpp"
 
+#include <algorithm>
 #include <set>
 #include <unistd.h>
 
@@ -26,6 +27,11 @@ SRESULT ProcessGraphActor::on_start(ActorContext& ctx) {
   HS_RETURN_IF_FAILED(clock_.now_steady(now));
   next_ms_ = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count() + opts_.first.count();
   if (opts_.resolve_hosts) HS_RETURN_IF_FAILED(ReverseDns::Create(opts_.dns_cache, dns_));
+  if (opts_.energy_impact) {
+    const SRESULT e = EnergySampler::Create(opts_.period, std::min(opts_.period / 2, std::chrono::milliseconds(5000)),
+                                            energy_);
+    if (HS_FAILED(e)) HS_TRACE_INFO(kComponent, "no per-process Energy Impact ({}): powermetrics needs root", e);
+  }
   HS_TRACE_INFO(kComponent, "asset graph on: a snapshot every {} s ({}; remote hosts {})", opts_.period.count() / 1000,
                 geteuid() == 0 ? "every process (root)" : "this user's processes only (not root)",
                 dns_ ? "by name (tenant opt-in)" : "by hashed address");
@@ -35,6 +41,7 @@ SRESULT ProcessGraphActor::on_start(ActorContext& ctx) {
 
 SRESULT ProcessGraphActor::on_stop() {
   dns_.reset();
+  energy_.reset();
   return SRESULT::Ok;
 }
 
@@ -58,12 +65,69 @@ SRESULT ProcessGraphActor::snapshot(ProcessGraph& out) {
   HS_RETURN_IF_FAILED(clock_.now_steady(start));
   std::vector<pid_t> pids;
   HS_RETURN_IF_FAILED(list_pids(pids));
+  const std::int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(start.time_since_epoch()).count();
+  std::vector<std::pair<std::int64_t, std::int64_t>> net_in;
+  std::vector<std::pair<std::int64_t, std::int64_t>> net_out;
+  const SRESULT net = read_net_counters(net_in, net_out);  // one nettop run for every process
+  if (HS_FAILED(net) && !net_warned_) {
+    net_warned_ = true;
+    HS_TRACE_WARNING(kComponent, "no per-process network counters (nettop: {}); network shows as unknown", net);
+  }
+  std::vector<std::pair<std::int64_t, std::int64_t>> gpu_times;
+  const SRESULT gpu = read_gpu_times(gpu_times);  // one IORegistry walk for every process
+  if (HS_FAILED(gpu) && !gpu_warned_) {
+    gpu_warned_ = true;
+    HS_TRACE_WARNING(kComponent, "no per-process GPU time ({}); GPU shows as unknown", gpu);
+  }
+  const std::map<std::int64_t, std::int64_t> gpu_by_pid(gpu_times.begin(), gpu_times.end());
+  std::map<std::int64_t, std::int64_t> energy_by_pid;
+  const bool have_energy = energy_ && energy_->latest(energy_by_pid) == SRESULT::Ok;
+  const std::map<std::int64_t, std::int64_t> in_by_pid(net_in.begin(), net_in.end());
+  const std::map<std::int64_t, std::int64_t> out_by_pid(net_out.begin(), net_out.end());
+  std::map<std::int64_t, std::pair<std::int64_t, ProcCounters>> seen;
   std::vector<ProcRecord> procs;
   procs.reserve(pids.size());
   for (const pid_t pid : pids) {
     if (pid <= 0) continue;
     ProcRecord r;
     if (HS_FAILED(read_proc_record(pid, r))) continue;  // exited, or not readable without root
+    ProcCounters c;
+    (void)read_proc_counters(pid, c);  // NotFound: the counters stay unknown (-1)
+    // nettop lists only processes with network sockets, with lifetime totals. Absent: no traffic now (0 B/s).
+    // Listed now but not before: its first total is a lifetime sum, not this minute's, so unknown for one pass.
+    bool net_listed = false;
+    if (HS_SUCCEEDED(net)) {
+      const auto i = in_by_pid.find(pid);
+      const auto o = out_by_pid.find(pid);
+      net_listed = i != in_by_pid.end() && o != out_by_pid.end();
+      if (net_listed) {
+        c.net_in = i->second;
+        c.net_out = o->second;
+      }
+    }
+    // GPU contexts come and go: none now means no GPU work (0 %); a new one starts at its lifetime total.
+    bool gpu_listed = false;
+    if (HS_SUCCEEDED(gpu)) {
+      const auto g = gpu_by_pid.find(pid);
+      gpu_listed = g != gpu_by_pid.end();
+      if (gpu_listed) c.gpu_ns = g->second;
+    }
+    const auto before = prev_.find(pid);
+    if (before != prev_.end() && now_ms > before->second.first) {
+      (void)proc_metrics(before->second.second, c, now_ms - before->second.first, r.metrics);  // dt > 0: Ok
+    } else {
+      r.metrics.mem_bytes = c.mem_bytes;  // first sight: no rates yet
+    }
+    if (HS_SUCCEEDED(net) && !net_listed) {
+      r.metrics.net_in_bps = 0;
+      r.metrics.net_out_bps = 0;
+    }
+    if (HS_SUCCEEDED(gpu) && !gpu_listed) r.metrics.gpu_centi = 0;
+    if (have_energy) {  // absent from the sample: no measurable energy use
+      const auto e = energy_by_pid.find(pid);
+      r.metrics.energy_impact_centi = e == energy_by_pid.end() ? 0 : e->second;
+    }
+    seen.emplace(pid, std::make_pair(now_ms, c));
     std::string path;
     if (HS_SUCCEEDED(pid_path(pid, path))) {
       const auto slash = path.find_last_of('/');
@@ -73,6 +137,7 @@ SRESULT ProcessGraphActor::snapshot(ProcessGraph& out) {
     }
     procs.push_back(std::move(r));
   }
+  prev_ = std::move(seen);  // exited pids drop out
   ProcessGraph g;
   HS_RETURN_IF_FAILED(build_process_graph(procs, opts_.graph, g));
   // One node per account that owns a process; the control plane draws the owner edges. A handful of nodes, so
@@ -91,7 +156,7 @@ SRESULT ProcessGraphActor::snapshot(ProcessGraph& out) {
   for (const std::int64_t uid : uids) {
     std::string name;
     if (HS_FAILED(user_name(uid, name))) name = "uid " + std::to_string(uid);
-    g.nodes.push_back(GraphNode{"u:" + std::to_string(uid), "user", name, 0, uid});
+    g.nodes.push_back(GraphNode{"u:" + std::to_string(uid), "user", name, 0, uid, {}});
   }
   std::chrono::system_clock::time_point wall;
   HS_RETURN_IF_FAILED(clock_.now_system(wall));

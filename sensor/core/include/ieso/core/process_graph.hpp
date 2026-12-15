@@ -20,6 +20,7 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "ieso/core/sresult.hpp"
@@ -44,6 +45,32 @@ struct PipeRec {
   std::uint64_t peer_handle = 0;  ///< The other end.
 };
 
+/// @brief Cumulative resource counters of one process at one pass (-1 = not readable).
+struct ProcCounters {
+  std::int64_t cpu_ns = -1;        ///< User + system CPU time.
+  std::int64_t mem_bytes = -1;     ///< Physical footprint (Activity Monitor's "Memory").
+  std::int64_t disk_read = -1;     ///< Bytes read from disk, ever.
+  std::int64_t disk_written = -1;  ///< Bytes written to disk, ever.
+  std::int64_t net_in = -1;        ///< Network bytes received (nettop), ever.
+  std::int64_t net_out = -1;       ///< Network bytes sent (nettop), ever.
+  std::int64_t gpu_ns = -1;        ///< GPU time of all its GPU contexts (IORegistry), ever.
+  std::int64_t energy_nj = -1;     ///< Energy billed to it, nJ, ever (Apple silicon; Intel reports 0 = unknown).
+};
+
+/// @brief One process's resource use over the last pass interval (integers: the graph JSON has no doubles;
+///        -1 = unknown, e.g. on the first pass, or not readable without root).
+struct ProcMetrics {
+  std::int64_t cpu_centi = -1;       ///< CPU, hundredths of a percent of one core (1234 = 12.34 %).
+  std::int64_t mem_bytes = -1;       ///< Physical footprint now.
+  std::int64_t disk_read_bps = -1;   ///< Disk read, bytes/s.
+  std::int64_t disk_write_bps = -1;  ///< Disk write, bytes/s.
+  std::int64_t net_in_bps = -1;      ///< Network in, bytes/s.
+  std::int64_t net_out_bps = -1;     ///< Network out, bytes/s.
+  std::int64_t gpu_centi = -1;       ///< GPU busy, hundredths of a percent of one GPU.
+  std::int64_t power_mw = -1;        ///< Average power, mW (Apple silicon billed energy).
+  std::int64_t energy_impact_centi = -1;  ///< Energy Impact score x100 (powermetrics, root; Intel and Apple silicon).
+};
+
 /// @brief Everything the graph needs about one process.
 struct ProcRecord {
   std::int64_t pid = 0;              ///< Pid.
@@ -53,6 +80,7 @@ struct ProcRecord {
   std::vector<SockRec> sockets;      ///< Open sockets.
   std::vector<PipeRec> pipes;        ///< Open pipe ends.
   std::vector<std::string> files;    ///< Open regular-file paths.
+  ProcMetrics metrics;               ///< Resource use (filled by the actor from two passes).
 };
 
 /// @brief A graph node.
@@ -62,6 +90,7 @@ struct GraphNode {
   std::string name;      ///< Process name, remote address, file path or account name.
   std::int64_t pid = 0;  ///< Process nodes.
   std::int64_t uid = -1; ///< Process and user nodes.
+  ProcMetrics metrics;   ///< Process nodes: CPU, memory, disk and network use.
 };
 
 /// @brief A graph edge (aggregated).
@@ -122,6 +151,23 @@ SRESULT graph_process_names(const std::string& json, std::vector<std::string>& o
  */
 SRESULT graph_rename_processes(const std::string& json, const std::vector<std::string>& from,
                                const std::vector<std::string>& to, std::string& out);
+
+/**
+ * @brief Resource use between two passes.
+ * @param[in] prev Counters at the previous pass. @param[in] now Counters now. @param[in] dt_ms Time between them.
+ * @param[out] out Metrics: memory from @p now; rates only where both passes read a counter and it did not go
+ *             backwards (a reused pid), else -1.
+ * @return SRESULT::Ok, or InvalidArgument when @p dt_ms <= 0.
+ */
+SRESULT proc_metrics(const ProcCounters& prev, const ProcCounters& now, std::int64_t dt_ms, ProcMetrics& out);
+
+/**
+ * @brief Parses `nettop -P -L 1 -x -n -J bytes_in,bytes_out` output: lines "<name>.<pid>,<in>,<out>,".
+ * @param[in] text Output. @param[out] in Pid -> bytes received. @param[out] out Pid -> bytes sent.
+ * @return SRESULT::Ok (unparsable lines, such as the header, are skipped).
+ */
+SRESULT parse_nettop(const std::string& text, std::vector<std::pair<std::int64_t, std::int64_t>>& in,
+                     std::vector<std::pair<std::int64_t, std::int64_t>>& out);
 
 /**
  * @brief The nodes of one kind in a graph JSON.

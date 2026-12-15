@@ -10,6 +10,8 @@
 #include <sys/types.h>
 
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "ieso/core/process_graph.hpp"
 #include "ieso/core/sresult.hpp"
@@ -27,6 +29,24 @@ inline constexpr std::size_t kMaxGraphFds = 512;
  * @retval SRESULT::NotFound The process exited, or it is not readable without root.
  */
 SRESULT read_proc_record(pid_t pid, ProcRecord& out);
+
+/**
+ * @brief Cumulative CPU time, memory footprint and disk bytes of a process (task info + proc_pid_rusage).
+ * @param[in] pid Process. @param[out] out Counters (net_* untouched; unreadable ones stay -1).
+ * @retval SRESULT::Ok
+ * @retval SRESULT::NotFound Exited, or another user's process without root.
+ */
+SRESULT read_proc_counters(pid_t pid, ProcCounters& out);
+
+/**
+ * @brief Per-process network bytes, from one `nettop -P -L 1 -x -n -J bytes_in,bytes_out` run (~0.1 s).
+ * @param[out] in Pid -> bytes received. @param[out] out Pid -> bytes sent.
+ * @return SRESULT::Ok, or the Subprocess error (nettop missing or timed out after 5 s).
+ * @note macOS has no public per-process network counter; nettop is the supported tool. Processes without
+ *       network activity are not listed.
+ */
+SRESULT read_net_counters(std::vector<std::pair<std::int64_t, std::int64_t>>& in,
+                          std::vector<std::pair<std::int64_t, std::int64_t>>& out);
 
 /**
  * @brief Account short name of a uid (getpwuid_r), for the graph's user nodes.

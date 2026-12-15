@@ -8,11 +8,16 @@
 #include <libproc.h>
 #include <netinet/in.h>
 #include <pwd.h>
+#include <sys/resource.h>
 #include <sys/proc_info.h>
 #include <sys/socket.h>
 
 #include <array>
+#include <chrono>
 #include <vector>
+
+#include "ieso/macos/proc_info.hpp"
+#include "ieso/macos/subprocess.hpp"
 
 namespace ieso::macos {
 namespace {
@@ -89,6 +94,32 @@ SRESULT read_proc_record(pid_t pid, ProcRecord& out) {
   }
   out = std::move(r);
   return SRESULT::Ok;
+}
+
+SRESULT read_proc_counters(pid_t pid, ProcCounters& out) {
+  TaskInfo ti;
+  const SRESULT t = task_info(pid, ti);
+  if (HS_SUCCEEDED(t)) out.cpu_ns = static_cast<std::int64_t>(ti.cpu_ns);
+  rusage_info_v4 ri{};
+  if (proc_pid_rusage(pid, RUSAGE_INFO_V4, reinterpret_cast<rusage_info_t*>(&ri)) == 0) {
+    out.mem_bytes = static_cast<std::int64_t>(ri.ri_phys_footprint);
+    out.disk_read = static_cast<std::int64_t>(ri.ri_diskio_bytesread);
+    out.disk_written = static_cast<std::int64_t>(ri.ri_diskio_byteswritten);
+    if (ri.ri_billed_energy > 0) out.energy_nj = static_cast<std::int64_t>(ri.ri_billed_energy);  // 0 on Intel
+  } else if (HS_FAILED(t)) {
+    return SRESULT::NotFound;
+  }
+  return SRESULT::Ok;
+}
+
+SRESULT read_net_counters(std::vector<std::pair<std::int64_t, std::int64_t>>& in,
+                          std::vector<std::pair<std::int64_t, std::int64_t>>& out) {
+  std::string text;
+  int code = 0;
+  HS_RETURN_IF_FAILED(Subprocess::Run({"/usr/bin/nettop", "-P", "-L", "1", "-x", "-n", "-J", "bytes_in,bytes_out"},
+                                      std::chrono::milliseconds(5000), text, code));
+  if (code != 0) return SRESULT::IoError;
+  return parse_nettop(text, in, out);
 }
 
 SRESULT user_name(std::int64_t uid, std::string& out) {

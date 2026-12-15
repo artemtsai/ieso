@@ -367,6 +367,18 @@ portable builder (`ieso/core/process_graph.hpp`) turns that into a graph.
 - **Size and cost.** About 670 processes give about 840 nodes and 600 edges in 60–130 ms per pass, with caps of
   1000 nodes and 4000 edges. Over a cap, IPC is kept first, then network, lineage and files, and processes with no
   interaction are dropped first (as root a Mac has about 1000 processes). A pass over 2 s skips the next one.
+- **Resource use per process.** Every process node carries CPU (% of one core), memory (physical footprint),
+  disk read/write and network in/out per second over the last pass: `proc_pid_rusage` and task info for CPU,
+  memory and disk, and one `nettop -P -L 1` run per pass (about 0.1 s) for network, since macOS has no public
+  per-process network counter. Rates need two passes, so they show from the second snapshot on. Click a process
+  node in Grafana to see them.
+- **GPU and power per process.** GPU (% of one GPU) comes from the IORegistry: each GPU context under an
+  `IOAccelerator` names its creator pid and its accumulated GPU time, the source of Activity Monitor's GPU column.
+  One registry walk per pass, no root. Power shows in two forms:
+  - **watts**, from the energy macOS bills to each process (`proc_pid_rusage`, Apple silicon only; Intel leaves it 0,
+    which reads as unknown, not 0 W);
+  - **Energy Impact**, Activity Monitor's score, on any Mac. It comes from `powermetrics --samplers tasks
+    --show-process-energy` (root only), a 5 s sample once a period on its own thread, so a pass never waits for it.
 - **Delivery.** The Cloud Client sends snapshots to the control plane's `POST /v1/graph`. They're never spooled: a
   fresh one follows within a minute.
 - **Storage and API.**

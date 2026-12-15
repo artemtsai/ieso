@@ -112,3 +112,31 @@ TEST(ProcessGraphActor, RealInteractions) {
   close(us);
   close(ts);
 }
+
+/// Every process node carries its resource use: a busy child shows ~100 % CPU on the second pass, and memory
+/// from the first. Disk and network rates are known (>= 0) from the second pass on.
+TEST(ProcessGraphActor, ResourceMetrics) {
+  std::unique_ptr<Subprocess> burner;
+  ASSERT_EQ(Subprocess::Spawn({"/usr/bin/awk", "BEGIN{while(1){}}"}, burner), SRESULT::Ok);
+  Rig rig;
+  SystemClock clock;
+  ProcessGraphActor actor(rig.bus, rig.factory, clock);
+  ProcessGraph first;
+  ASSERT_EQ(actor.snapshot(first), SRESULT::Ok);
+  const pid_t awk = child_named(first, "awk");
+  ASSERT_NE(awk, 0);
+  std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+  ProcessGraph second;
+  ASSERT_EQ(actor.snapshot(second), SRESULT::Ok);
+  const GraphNode* node = nullptr;
+  for (const auto& n : second.nodes) {
+    if (n.pid == awk && n.kind == "process") node = &n;
+  }
+  ASSERT_NE(node, nullptr);
+  EXPECT_GT(node->metrics.cpu_centi, 5000) << "a busy loop uses most of a core";  // > 50 %
+  EXPECT_GT(node->metrics.mem_bytes, 0);
+  EXPECT_GE(node->metrics.disk_read_bps, 0);
+  EXPECT_GE(node->metrics.disk_write_bps, 0);
+  EXPECT_GE(node->metrics.net_in_bps, 0);   // no sockets: absent from nettop, 0 B/s
+  EXPECT_GE(node->metrics.net_out_bps, 0);
+}

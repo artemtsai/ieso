@@ -110,6 +110,15 @@ in an `IEventSource` thread with a stop flag and bounded waits. C objects are ow
 - **Asset graph: a connection is seen from both ends.** Fold the two views into one edge (loopback edges use the
   service port, the lower one), or every connection is drawn twice.
 - **Ports in `in_sockinfo` are in network byte order** (`ntohs`).
+- **Per-process network bytes: only `nettop`.** `nettop -P -L 1 -x -n -J bytes_in,bytes_out` (~0.1 s) lists
+  processes with sockets and their *lifetime* totals. A process absent last pass that appears now has no rate yet
+  (its first total is not one minute's). `proc_pid_rusage` has CPU, footprint and disk bytes but no network.
+- **Per-process GPU: the IORegistry, no root.** Walk each `IOAccelerator` subtree (`kIORegistryIterateRecursively`).
+  A context has `IOUserClientCreator` = `"pid 226, WindowServer"` and `accumulatedGPUTime` (ns): a direct property on
+  Intel/AMD, inside an `AppUsage` array on Apple silicon. Dedupe entries by registry entry id; sum per pid.
+- **Per-process power:** `ri_billed_energy` (nJ) is filled only on Apple silicon; 0 on Intel means "no reading".
+  Energy Impact needs `powermetrics` (root): `-f plist` output is NUL-separated plists, `tasks[]` with `pid` and
+  `energy_impact_per_s`; pid -1 is the dead-tasks bucket. `-i` sets the sample length, so run it off the pass thread.
 - **Shared-file noise is huge:** every helper of an app maps its bundle and profile. Keep only files shared by
   *different* programs.
 - **IDs must not hide PII from the redactor:** it skips digits right after `:`, so remote node ids use `r/<ip>`.

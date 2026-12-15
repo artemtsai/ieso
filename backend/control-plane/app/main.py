@@ -220,16 +220,45 @@ def is_person_uid(uid: Any) -> bool:
     return isinstance(uid, int) and 500 <= uid <= 0x7FFFFFFF
 
 
+def human_bytes(n: float) -> str:
+    """1536 -> "1.5 KB" (powers of 1024)."""
+    for unit in ("B", "KB", "MB", "GB"):
+        if abs(n) < 1024 or unit == "GB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+    return f"{n:.1f} GB"
+
+
+def node_metrics(n: dict, kind: str) -> dict:
+    """Node-menu lines for a process's resource use over the last pass (sensor: integers, -1 or absent = unknown).
+    CPU is % of one core and GPU % of one GPU, so either can exceed 100 %. Power: watts where the Mac bills
+    energy per process (Apple silicon), and macOS's Energy Impact score (powermetrics, root sensor) on any Mac."""
+    if kind != "process":
+        return {"detail__cpu": "", "detail__memory": "", "detail__disk": "", "detail__network": "",
+                "detail__gpu": "", "detail__power": ""}
+    get = lambda k: n[k] if isinstance(n.get(k), int) and n[k] >= 0 else None
+    cpu, mem, dr, dw, ni, no, gpu, pw, ei = (get(k) for k in ("cpu", "mem", "dr", "dw", "ni", "no", "gpu", "pw", "ei"))
+    rate = lambda v: "n/a" if v is None else human_bytes(v) + "/s"
+    power = " · ".join(p for p in (None if pw is None else (f"{pw / 1000:.2f} W" if pw >= 1000 else f"{pw} mW"),
+                                   None if ei is None else f"energy impact {ei / 100:.1f}") if p)
+    return {"detail__cpu": "n/a (from the next snapshot)" if cpu is None else f"{cpu / 100:.1f} %",
+            "detail__memory": "n/a" if mem is None else human_bytes(mem),
+            "detail__disk": "n/a" if dr is None and dw is None else f"read {rate(dr)} · write {rate(dw)}",
+            "detail__network": "n/a" if ni is None and no is None else f"in {rate(ni)} · out {rate(no)}",
+            "detail__gpu": "n/a" if gpu is None else f"{gpu / 100:.1f} %",
+            "detail__power": power or "n/a"}
+
+
 def detection_link(inc: Optional[dict], name: str, ts: int) -> dict:
     """Node-menu fields for "open in Detections": a node's latest incident (filter = its id, range around it),
     or, without one, its process name over the day before the snapshot."""
     if inc and inc.get("id"):
         t = iso_ms(inc.get("time", "")) or ts
         at = datetime.fromtimestamp(t / 1000, timezone.utc).strftime("%H:%M UTC")
-        return {"detail__detection": inc["id"], "detail__detection_title": f"Open the detection: {inc['kind']} at {at}",
-                "detail__det_from": t - 30 * 60_000, "detail__det_to": t + 15 * 60_000}
-    return {"detail__detection": name, "detail__detection_title": f"Detections for {name}" if name else "Detections",
-            "detail__det_from": ts - GRAPH_RETENTION_MS, "detail__det_to": ts + 5 * 60_000}
+        return {"link_detection": inc["id"], "link_detection_title": f"Open the detection: {inc['kind']} at {at}",
+                "link_det_from": t - 30 * 60_000, "link_det_to": t + 15 * 60_000}
+    return {"link_detection": name, "link_detection_title": f"Detections for {name}" if name else "Detections",
+            "link_det_from": ts - GRAPH_RETENTION_MS, "link_det_to": ts + 5 * 60_000}
 
 
 def node_title(name: str, kind: str, links: int) -> str:
@@ -334,7 +363,7 @@ def flatten_graph(graph: dict, incidents: list[dict], kinds: Optional[set] = Non
             "color": NODE_COLORS["incident"] if hot else NODE_COLORS.get(kind, "#5794F2"),
             "detail__kind": kind, "detail__uid": str(n.get("uid", "")) if kind in ("process", "user") else "",
             "detail__incident": "yes" if hot else "no",  # one type per column: Grafana's parsers require it
-            **detection_link(latest.get(i), name, ts)})
+            **node_metrics(n, kind), **detection_link(latest.get(i), name, ts)})
     out_edges = [{"id": f"e{k}", "source": e["source"], "target": e["target"],
                   "mainstat": e["kind"] + (" " + e["label"] if e.get("label") else "")
                   + (f" x{e['count']}" if int(e.get("count") or 1) > 1 else ""),
@@ -349,7 +378,7 @@ def placeholder_graph(why: str) -> dict:
     node = {"id": "none", "mainstat": "no data", "secondarystat": "", "title": why, "subtitle": "",
             "detail__name": why, "detail__links": 0, "icon": "", "nodeRadius": DEFAULT_NODE_RADIUS,
             "color": "#8E8E8E", "detail__kind": "none", "detail__uid": "", "detail__incident": "no",
-            **detection_link(None, "", int(time.time() * 1000))}
+            **node_metrics({}, "none"), **detection_link(None, "", int(time.time() * 1000))}
     edge = {"id": "e-none", "source": "none", "target": "none", "mainstat": "", "color": "#8E8E8E",
             "detail__kind": "none"}
     return {"ts": 0, "truncated": 0, "nodes": [node], "edges": [edge]}

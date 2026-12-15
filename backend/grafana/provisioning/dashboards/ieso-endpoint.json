@@ -1567,24 +1567,54 @@
               "type": "string"
             },
             {
-              "selector": "detail__detection",
-              "text": "detail__detection",
+              "selector": "link_detection",
+              "text": "link_detection",
               "type": "string"
             },
             {
-              "selector": "detail__detection_title",
-              "text": "detail__detection_title",
+              "selector": "link_detection_title",
+              "text": "link_detection_title",
               "type": "string"
             },
             {
-              "selector": "detail__det_from",
-              "text": "detail__det_from",
+              "selector": "link_det_from",
+              "text": "link_det_from",
               "type": "number"
             },
             {
-              "selector": "detail__det_to",
-              "text": "detail__det_to",
+              "selector": "link_det_to",
+              "text": "link_det_to",
               "type": "number"
+            },
+            {
+              "selector": "detail__cpu",
+              "text": "detail__cpu",
+              "type": "string"
+            },
+            {
+              "selector": "detail__memory",
+              "text": "detail__memory",
+              "type": "string"
+            },
+            {
+              "selector": "detail__disk",
+              "text": "detail__disk",
+              "type": "string"
+            },
+            {
+              "selector": "detail__network",
+              "text": "detail__network",
+              "type": "string"
+            },
+            {
+              "selector": "detail__gpu",
+              "text": "detail__gpu",
+              "type": "string"
+            },
+            {
+              "selector": "detail__power",
+              "text": "detail__power",
+              "type": "string"
             }
           ]
         },
@@ -1691,12 +1721,145 @@
               "url": "/d/ieso-asset-graph/ieso-asset-graph?orgId=1&${endpoint:queryparam}&var-process=${__data.fields.detail__name}&${__url_time_range}"
             },
             {
-              "title": "${__data.fields.detail__detection_title}",
-              "url": "/d/ieso-endpoint/ieso-endpoint?orgId=1&${endpoint:queryparam}&var-detection=${__data.fields.detail__detection}&from=${__data.fields.detail__det_from}&to=${__data.fields.detail__det_to}&viewPanel=panel-21"
+              "title": "${__data.fields.link_detection_title}",
+              "url": "/d/ieso-endpoint/ieso-endpoint?orgId=1&${endpoint:queryparam}&var-detection=${__data.fields.link_detection}&from=${__data.fields.link_det_from}&to=${__data.fields.link_det_to}&viewPanel=panel-21"
             }
           ]
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "detail__cpu"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "CPU (% of a core)"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "detail__memory"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Memory"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "detail__disk"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Disk"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "detail__network"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Network"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "detail__gpu"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "GPU (% of a GPU)"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "detail__power"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Power"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "detail__name"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Name"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "detail__links"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Links"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "detail__kind"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Kind"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "detail__uid"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "uid"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "detail__incident"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Incident"
+              }
+            ]
+          }
+        ]
       }
     },
     {

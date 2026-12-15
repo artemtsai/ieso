@@ -7,6 +7,7 @@ add_library(ieso_macos STATIC
   src/proc_fds.cpp
   src/proc_info.cpp
   src/reverse_dns.cpp
+  src/gpu_power.cpp
   src/subprocess.cpp)
 target_include_directories(ieso_macos PUBLIC include)
 find_package(CURL REQUIRED)

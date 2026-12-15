@@ -49,6 +49,7 @@ if(APPLE)
     probe_verifier_test.cpp
     process_graph_actor_test.cpp
     reverse_dns_test.cpp
+    gpu_power_test.cpp
     process_watcher_test.cpp
     system_monitor_test.cpp
     tls_transport_test.cpp)
