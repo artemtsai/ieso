@@ -74,8 +74,21 @@ if [ ! -f corpguard/mitmproxy-ca.pem ]; then
   cat corpguard/ca.key corpguard/ca.pem > corpguard/mitmproxy-ca.pem   # mitmproxy: key + cert in one file
   cp corpguard/ca.pem corpguard/mitmproxy-ca-cert.pem
 fi
-rm -f demo/*.csr demo/*.ext demo/*.srl corpguard/*.csr corpguard/*.ext
+# --- FR-25 AI tap (--ai-inference-text): the tenant's CA the sensor's local mitmproxy re-signs AI API hosts with.
+# Trusted on the Mac only by scripts/ai_tap.sh on (login keychain), removed by scripts/ai_tap.sh off.
+mkdir -p aitap
+if [ ! -f aitap/mitmproxy-ca.pem ]; then
+  printf '%s\n' "basicConstraints=critical,CA:TRUE" "keyUsage=critical,keyCertSign,cRLSign" > aitap/ca.ext
+  openssl req -newkey rsa:2048 -nodes -subj "/CN=Ieso AI Tap CA/O=Ieso Demo Tenant" \
+    -keyout aitap/ca.key -out aitap/ca.csr 2>/dev/null
+  openssl x509 -req -in aitap/ca.csr -signkey aitap/ca.key -days 825 -sha256 -extfile aitap/ca.ext \
+    -out aitap/ca.pem 2>/dev/null
+  cat aitap/ca.key aitap/ca.pem > aitap/mitmproxy-ca.pem   # mitmproxy: key + cert in one file
+  cp aitap/ca.pem aitap/mitmproxy-ca-cert.pem
+fi
+rm -f demo/*.csr demo/*.ext demo/*.srl corpguard/*.csr corpguard/*.ext aitap/*.csr aitap/*.ext
 chmod 644 demo/* corpguard/* probe-signing.*   # read by non-root containers (demo PKI only)
+chmod 600 aitap/ca.key aitap/mitmproxy-ca.pem   # read by the sensor (root) only
 
 rm -f ./*.csr ./*.ext ca.srl
 chmod 644 ./*.pem ./*.p12 ./*.key   # containers run as non-root and must read the server key (demo only)

@@ -43,6 +43,12 @@ INCIDENT_TYPES = {
     "com.ieso.AiInferenceObserved": "ai_inference",  # FR-24: an AI workload ran an inference (remote or local)
 }
 AI_KINDS = {"ai_workload", "ai_tool", "ai_inference"}
+# FR-25: prompts and replies of AI workloads (sensor --ai-inference-text, tenant opt-in). Kept in their own table, never
+# in events: the fleet view, the investigator and the LLM never see them, and they are not Detections rows.
+AI_TEXT_TYPE = "com.ieso.AiInferenceText"
+AI_TEXT_RETENTION_MS = 7 * 24 * 3600 * 1000
+AI_TEXT_MAX_ROWS = 500
+AI_TEXT_PREVIEW = 160
 
 
 # Detections shown in Grafana with the user and group (FR-18); bundles and probe results are not detections.
@@ -193,6 +199,12 @@ DEFAULT_NODE_RADIUS = 40
 
 
 GRAPH_LABEL_MAX = 14  # characters that fit inside a Node Graph circle
+
+
+def preview(text: str, limit: int = AI_TEXT_PREVIEW) -> str:
+    """One line of at most limit characters (FR-25 table cells)."""
+    one = " ".join(str(text or "").split())
+    return one if len(one) <= limit else one[: limit - 1] + "…"
 
 
 def match_graph_endpoint(selection: str, known: list[str]) -> tuple[Optional[str], str]:
@@ -760,6 +772,12 @@ class Index:
               endpoint TEXT, ts INTEGER, workload TEXT, process TEXT, pid INTEGER, gone INTEGER, path TEXT,
               ops TEXT, count INTEGER);
             CREATE INDEX IF NOT EXISTS ai_files_by_time ON ai_files (endpoint, ts);
+            CREATE TABLE IF NOT EXISTS ai_texts (
+              id TEXT PRIMARY KEY, tenant TEXT, endpoint TEXT, ts INTEGER, workload TEXT, process TEXT, pid INTEGER,
+              source TEXT, provider TEXT, host TEXT, model TEXT, status INTEGER, tokens_in INTEGER, tokens_out INTEGER,
+              duration_ms INTEGER, truncated INTEGER, prompt TEXT, system TEXT, reply TEXT, tool_calls TEXT,
+              user_ref TEXT, group_refs TEXT);
+            CREATE INDEX IF NOT EXISTS ai_texts_by_time ON ai_texts (endpoint, ts);
             """
         )
 
@@ -990,6 +1008,62 @@ class Index:
                  "file": r["path"], "ops": merge_ops(r["ops"]), "count": r["count"],
                  "exited": "yes" if r["gone"] else ""} for r in rows]
 
+    # ---- inference text (FR-25) ----
+    def add_ai_text(self, tenant: str, endpoint: str, ev: dict[str, Any]) -> bool:
+        """Stores one AiInferenceText (deduped by event id: the spool resends); keeps AI_TEXT_RETENTION_MS."""
+        d = ev.get("data") or {}
+        ts = iso_ms(ev.get("time", "")) or int(time.time() * 1000)
+        n = lambda k: int(d.get(k) or 0)
+        with self._lock:
+            cur = self._db.execute(
+                "INSERT OR IGNORE INTO ai_texts VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (ev["id"], tenant, endpoint, ts, str(d.get("workload") or ""), str(d.get("process") or ""), n("pid"),
+                 str(d.get("source") or ""), str(d.get("provider") or ""), str(d.get("host") or ""),
+                 str(d.get("model") or ""), n("status"), n("tokens_in"), n("tokens_out"), n("duration_ms"),
+                 1 if d.get("truncated") else 0, str(d.get("prompt") or ""), str(d.get("system") or ""),
+                 str(d.get("reply") or ""), str(d.get("tool_calls") or ""), str(d.get("user_ref") or ""),
+                 str(d.get("group_refs") or "")))
+            self._db.execute("DELETE FROM ai_texts WHERE ts < ?", (ts - AI_TEXT_RETENTION_MS,))
+            self.bump("ai_texts_accepted" if cur.rowcount == 1 else "ai_texts_duplicate")
+            self._db.commit()
+        return cur.rowcount == 1
+
+    def ai_text_endpoints(self) -> list[str]:
+        with self._lock:
+            return [r[0] for r in self._db.execute("SELECT DISTINCT endpoint FROM ai_texts ORDER BY endpoint")]
+
+    def ai_texts(self, endpoint: str, from_ms: int, to_ms: int, match: str = "",
+                 limit: int = AI_TEXT_MAX_ROWS) -> list[dict]:
+        """Exchanges in [from, to], newest first, with one-line previews. match: a workload, process, model or text
+        substring, case-insensitive."""
+        like = f"%{match.strip().casefold()}%"
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM ai_texts WHERE endpoint = ? AND ts >= ? AND ts <= ? AND (? = '%%' OR "
+                "lower(workload) LIKE ? OR lower(process) LIKE ? OR lower(model) LIKE ? OR lower(prompt) LIKE ? OR "
+                "lower(reply) LIKE ?) ORDER BY ts DESC LIMIT ?",
+                (endpoint, from_ms, to_ms, like, like, like, like, like, like, limit)).fetchall()
+        out = []
+        for r in rows:
+            calls = []
+            try:
+                calls = json.loads(r["tool_calls"]) if r["tool_calls"] else []
+            except ValueError:
+                pass
+            out.append({"time": r["ts"], "id": r["id"], "workload": r["workload"], "process": r["process"],
+                        "pid": r["pid"], "provider": r["provider"], "model": r["model"], "source": r["source"],
+                        "tokens": f"{r['tokens_in']} / {r['tokens_out']}" if r["tokens_in"] or r["tokens_out"] else "",
+                        "status": r["status"] or "", "prompt": preview(r["prompt"]), "reply": preview(r["reply"]),
+                        "tools": ", ".join(str(c.get("name") or "?") for c in calls if isinstance(c, dict)),
+                        "truncated": "yes" if r["truncated"] else "", "tenant": r["tenant"],
+                        "user_ref": r["user_ref"], "group_refs": r["group_refs"]})
+        return out
+
+    def ai_text(self, text_id: str) -> Optional[dict]:
+        with self._lock:
+            r = self._db.execute("SELECT * FROM ai_texts WHERE id = ?", (text_id,)).fetchone()
+        return dict(r) if r else None
+
     def graph_times(self, endpoint: str, from_ms: int, to_ms: int) -> list[tuple[int, int, int]]:
         """(ts, processes, links) of every snapshot in [from, to]; sizes of older snapshots are filled in once."""
         with self._lock:
@@ -1118,6 +1192,12 @@ def create_app(index: Index, store: BundleStore, signer: Optional[ProbeSigner] =
             claimed = str(ev.get("source", "")).rsplit("/", 1)[-1]
             if claimed and claimed != who.endpoint:
                 raise HTTPException(status_code=403, detail=f"source endpoint {claimed} != certificate {who.endpoint}")
+            if ev["type"] == AI_TEXT_TYPE:  # FR-25: its own table, never an incident or a fleet-view event
+                if index.add_ai_text(who.tenant, who.endpoint, ev):
+                    accepted += 1
+                else:
+                    duplicates += 1
+                continue
             if index.add_event(who.tenant, who.endpoint, ev):
                 accepted += 1
                 publish_detection(who, ev)  # only new events: a retried batch adds no second marker
@@ -1156,6 +1236,44 @@ def create_app(index: Index, store: BundleStore, signer: Optional[ProbeSigner] =
         return rows or [{"time": 0, "first": 0, "workload": "", "process": "",  # Infinity drops the columns of []
                          "file": "no AI file activity in this range (the sensor needs --ai-files)", "ops": "",
                          "count": 0, "exited": ""}]
+
+    @app.get("/v1/admin/ai_texts")
+    def admin_ai_texts(endpoint: str, start: int = 0, end: int = 0, match: str = "") -> list[dict]:
+        """What AI workloads asked remote models in [start, end] (Unix ms; FR-25, --ai-inference-text), for Grafana.
+        The person is resolved from user_ref here only, like Detections (FR-18)."""
+        endpoint, _ = match_graph_endpoint(endpoint, index.ai_text_endpoints())
+        end = end or int(time.time() * 1000)
+        rows = index.ai_texts(endpoint, start or end - AI_TEXT_RETENTION_MS, end,
+                              "" if match.strip().lower() in ("$__all", "all") else match) if endpoint else []
+        for r in rows:
+            r["user"] = index.resolve_identity(r.pop("tenant"), r.pop("user_ref"), r.pop("group_refs"))["user"]
+        return rows or [{"time": 0, "id": "", "workload": "", "process": "", "pid": 0, "provider": "", "model": "",
+                         "source": "", "tokens": "", "status": "", "tools": "", "truncated": "", "user": "",
+                         "prompt": "no inference text in this range (the sensor needs --ai-inference-text)",
+                         "reply": ""}]  # Infinity drops the columns of []
+
+    @app.get("/v1/admin/ai_texts/{text_id}")
+    def admin_ai_text(text_id: str) -> list[dict]:
+        """One exchange in full, as rows (part, text) for a Grafana table with wrapped cells."""
+        r = index.ai_text(text_id) if text_id and not text_id.startswith("$") else None
+        if r is None:
+            return [{"part": "", "text": "pick a row in the table above to read the exchange in full"}]
+        head = (f"{r['workload']} ({r['process'] or 'unknown process'}, pid {r['pid']}) -> {r['provider']} "
+                f"{r['model'] or ''} via {r['source']}" + (f", HTTP {r['status']}" if r["status"] else "") +
+                (f", {r['tokens_in']} in / {r['tokens_out']} out tokens" if r["tokens_in"] or r["tokens_out"] else "")
+                + (", truncated" if r["truncated"] else ""))
+        calls = r["tool_calls"]
+        try:
+            calls = json.dumps(json.loads(calls), indent=2, ensure_ascii=False) if calls else ""
+        except ValueError:
+            pass
+        rows = [{"part": "Exchange", "text": head}, {"part": "Prompt", "text": r["prompt"]}]
+        if r["system"]:
+            rows.append({"part": "System prompt", "text": r["system"]})
+        rows.append({"part": "Reply", "text": r["reply"]})
+        if calls:
+            rows.append({"part": "Tool calls", "text": calls})
+        return rows
 
     @app.get("/v1/admin/graph/timeline")
     def admin_graph_timeline(endpoint: str, start: int = 0, end: int = 0) -> list[dict]:

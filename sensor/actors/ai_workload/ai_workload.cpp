@@ -4,6 +4,7 @@
  */
 #include "ai_workload/ai_workload.hpp"
 
+#include <pwd.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -56,6 +57,30 @@ bool listed(const std::vector<std::string>& list, const std::string& name) {
   });
 }
 
+/// @brief A user's home folder. @param[in] uid Account. @param[out] out Home. @return SRESULT::Ok or NotFound.
+SRESULT home_of(std::int64_t uid, std::string& out) {
+  passwd pw{};
+  passwd* found = nullptr;
+  std::vector<char> buf(4096);
+  if (getpwuid_r(static_cast<uid_t>(uid), &pw, buf.data(), buf.size(), &found) != 0 || found == nullptr ||
+      pw.pw_dir == nullptr) {
+    return SRESULT::NotFound;
+  }
+  out = pw.pw_dir;
+  return SRESULT::Ok;
+}
+
+/// @brief Wall ms now. @return Ms.
+std::int64_t wall_now_ms() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
+      .count();
+}
+
+constexpr std::size_t kMaxTapPorts = 1024;     // client ports remembered
+constexpr std::int64_t kTapPortTtlMs = 600000;  // a keep-alive connection lives this long at most, as far as we care
+constexpr std::size_t kMaxHomes = 16;          // users whose transcripts are tailed
+constexpr std::string_view kUnattributed = "unattributed client";  // the caller exited before its socket was read
+
 /// @brief Steady ms of a time point. @param[in] t Time. @return Ms.
 std::int64_t ms_of(std::chrono::steady_clock::time_point t) {
   return std::chrono::duration_cast<std::chrono::milliseconds>(t.time_since_epoch()).count();
@@ -73,7 +98,9 @@ AiWorkloadActor::AiWorkloadActor(EventBus& bus, EventFactory& factory, const ICl
       cap_started_(opts_.max_started_per_minute),
       cap_tools_(opts_.max_tools_per_minute),
       cap_inference_(opts_.max_inferences_per_minute),
-      ledger_(opts_.ledger) {}
+      ledger_(opts_.ledger),
+      tailer_(opts_.tailer),
+      gate_(opts_.text_gate) {}
 
 SRESULT AiWorkloadActor::on_start(ActorContext& ctx) {
   self_pid_ = static_cast<std::int64_t>(getpid());
@@ -110,6 +137,33 @@ SRESULT AiWorkloadActor::on_start(ActorContext& ctx) {
     HS_TRACE_INFO(kComponent, "AI file activity on (--ai-files): {}",
                   es_files_ ? "eslogger file events of workload programs" : "open files of workload processes, polled");
   }
+  if (opts_.texts) {
+    std::string allow;
+    std::string providers;
+    for (const auto& p : catalog_.providers) {
+      for (const auto& h : p.hosts) {
+        std::string esc;
+        for (const char c : h) esc += c == '.' ? std::string("\\.") : std::string(1, c);
+        allow += (allow.empty() ? "" : "|") + esc;
+        providers += (providers.empty() ? "" : ",") + h + "=" + p.name;
+      }
+    }
+    opts_.tap_opts.allow_hosts = "^(" + allow + ")(:[0-9]+)?$";
+    opts_.tap_opts.providers = providers;
+    if (opts_.tap && !opts_.tap_opts.mitmdump.empty()) {
+      tap_ = std::make_unique<AiTapSource>();
+      const SRESULT r = tap_->start(opts_.tap_opts);
+      if (HS_FAILED(r)) {
+        tap_.reset();
+        HS_TRACE_WARNING(kComponent, "AI tap not started ({}: mitmdump {} or {} missing)", r, opts_.tap_opts.mitmdump,
+                         opts_.tap_opts.script);
+      }
+    }
+    for (const auto& h : opts_.transcript_homes) homes_.insert(h);
+    HS_TRACE_INFO(kComponent, "AI inference text on (--ai-inference-text): {}{}",
+                  tap_ ? "AI tap on 127.0.0.1:" + std::to_string(opts_.tap_opts.port) : std::string("no AI tap"),
+                  opts_.transcripts ? ", agent transcripts" : "");
+  }
   std::chrono::steady_clock::time_point now;
   HS_RETURN_IF_FAILED(clock_.now_steady(now));
   const std::int64_t ms = ms_of(now);
@@ -123,6 +177,8 @@ SRESULT AiWorkloadActor::on_start(ActorContext& ctx) {
 }
 
 SRESULT AiWorkloadActor::on_stop() {
+  if (tap_) (void)tap_->stop();  // NoOp when it already ended
+  tap_.reset();
   if (es_files_) (void)es_files_->stop();  // NoOp when it already ended
   es_files_.reset();
   if (es_) (void)es_->stop();  // NoOp when it already ended
@@ -162,6 +218,7 @@ SRESULT AiWorkloadActor::tick() {
       HS_RETURN_IF_FAILED(on_program(k, "eslogger", now));
     }
   }
+  if (opts_.texts) HS_RETURN_IF_FAILED(texts_pass(now));  // before the sweep: tap lines are attributed sooner
   std::size_t workloads = 0;
   HS_RETURN_IF_FAILED(tracker_.count(workloads));
   if (!es_ && workloads > 0) HS_RETURN_IF_FAILED(poll_trees(now));
@@ -267,6 +324,175 @@ SRESULT AiWorkloadActor::files_pass(std::int64_t now_ms) {
   members_new_ = false;
   const SRESULT r = bus_.post(std::move(ev));
   return r == SRESULT::NoOp ? SRESULT::Ok : r;
+}
+
+SRESULT AiWorkloadActor::tap_client(std::int64_t port, const std::string& provider, std::int64_t now_ms,
+                                    std::int64_t& pid) {
+  const auto cached = tap_ports_.find(port);
+  if (cached != tap_ports_.end() && now_ms - cached->second.second < kTapPortTtlMs) {
+    pid = cached->second.first;
+    return SRESULT::Ok;
+  }
+  // Workload members first, then every other process the actor knows outside the OS's own folders.
+  std::vector<std::int64_t> candidates;
+  HS_RETURN_IF_FAILED(tracker_.members(candidates));
+  for (const auto& [p, k] : known_) {
+    if (!k.system_path) candidates.push_back(p);
+  }
+  pid = 0;
+  for (const std::int64_t c : candidates) {
+    ProcRecord rec;
+    if (HS_FAILED(read_proc_record(static_cast<pid_t>(c), rec))) continue;  // exited
+    const bool mine = std::any_of(rec.sockets.begin(), rec.sockets.end(), [&](const SockRec& so) {
+      return so.tcp && so.lport == port && so.rport == opts_.tap_opts.port && loopback(so.raddr);
+    });
+    if (mine) {
+      pid = c;
+      break;
+    }
+  }
+  if (pid == 0) return SRESULT::NotFound;
+  for (auto it = tap_ports_.begin(); it != tap_ports_.end();) {
+    it = now_ms - it->second.second >= kTapPortTtlMs ? tap_ports_.erase(it) : std::next(it);
+  }
+  if (tap_ports_.size() < kMaxTapPorts) tap_ports_[port] = {pid, now_ms};
+  AiWorkloadInfo w;
+  const auto k = known_.find(pid);
+  if (HS_FAILED(tracker_.member_of(pid, w)) && k != known_.end() && k->second.facts.api_provider.empty() &&
+      !provider.empty()) {
+    const bool shared = std::any_of(catalog_.providers.begin(), catalog_.providers.end(),
+                                    [&](const AiProvider& p) { return p.name == provider && p.shared; });
+    if (!shared) {  // calling an AI API through the tap: the same evidence as a direct connection
+      k->second.facts.api_provider = provider;
+      const SRESULT s = try_start(k->second, now_ms);
+      if (HS_FAILED(s) && s != SRESULT::NotFound) return s;
+    }
+  }
+  return SRESULT::Ok;
+}
+
+SRESULT AiWorkloadActor::emit_text(AiExchange e, std::int64_t pid, std::int64_t now_ms) {
+  HS_RETURN_IF_FAILED(ai_exchange_cap(e, opts_.tailer.limits));
+  const SRESULT g = gate_.admit(e, now_ms);
+  if (g == SRESULT::AlreadyExists) return SRESULT::Ok;  // the other source already sent this turn
+  if (g == SRESULT::CapacityExceeded) {
+    std::int64_t dupes = 0;
+    std::int64_t capped = 0;
+    HS_RETURN_IF_FAILED(gate_.counts(dupes, capped));
+    if (capped % 60 == 1) HS_TRACE_WARNING(kComponent, "AI inference text cap reached; {} dropped", capped);
+    return SRESULT::Ok;
+  }
+  std::shared_ptr<AiInferenceText> ev;
+  HS_RETURN_IF_FAILED(factory_.make<AiInferenceText>(ev));
+  AiWorkloadInfo w;
+  if (pid > 0 && HS_SUCCEEDED(tracker_.member_of(pid, w))) {
+    ev->workload_id = w.id;
+    ev->workload = w.product;
+    ev->owner_pid = w.root_pid;
+    std::string name;
+    if (HS_SUCCEEDED(tracker_.member_name(pid, name))) ev->process = name;
+  } else {
+    ev->workload = e.product;
+    ev->owner_pid = pid;
+    const auto k = known_.find(pid);
+    if (k != known_.end()) ev->process = k->second.facts.name;
+  }
+  if (ev->workload.empty()) ev->workload = ev->process;
+  if (ev->workload.empty()) ev->workload = std::string(kUnattributed);  // a label, not a name: never pseudonymized
+  ev->pid = pid;
+  ev->source = e.source;
+  ev->provider = e.provider;
+  ev->host = e.host;
+  ev->model = e.model;
+  ev->prompt = std::move(e.prompt);
+  ev->system = std::move(e.system);
+  ev->reply = std::move(e.reply);
+  ev->tool_calls = std::move(e.tool_calls);
+  ev->tokens_in = e.tokens_in;
+  ev->tokens_out = e.tokens_out;
+  ev->status = e.status;
+  ev->duration_ms = e.duration_ms;
+  ev->truncated = e.truncated;
+  for (const std::string* n : {&ev->process, &ev->workload}) {
+    bool pub = false;
+    HS_RETURN_IF_FAILED(is_public(*n, pub));
+    if (!pub && !n->empty() && *n != kUnattributed) ev->private_names.push_back(*n);
+  }
+  ++texts_posted_;
+  std::size_t calls = 0;  // tool items start with {"id": (ai_texts.cpp tool_item and the AI tap)
+  for (std::size_t at = ev->tool_calls.find("{\"id\":"); at != std::string::npos;
+       at = ev->tool_calls.find("{\"id\":", at + 1)) {
+    ++calls;
+  }
+  HS_TRACE_INFO(kComponent, "AI inference text: {} -> {} {} (via {}, {} B prompt, {} B reply, {} tool calls)",
+                ev->workload, ev->provider, ev->model, ev->source, ev->prompt.size(), ev->reply.size(), calls);
+  const SRESULT r = bus_.post(std::move(ev));
+  return r == SRESULT::NoOp ? SRESULT::Ok : r;
+}
+
+SRESULT AiWorkloadActor::texts_pass(std::int64_t now_ms) {
+  if (tap_) {
+    std::vector<AiTapLine> lines;
+    if (tap_->drain(lines) == SRESULT::Closed) tap_.reset();  // the source traced why; transcripts only
+    for (AiTapLine& t : lines) {
+      std::int64_t pid = 0;
+      const SRESULT r = tap_client(t.e.client_port, t.e.provider, now_ms, pid);
+      if (HS_FAILED(r) && r != SRESULT::NotFound) return r;
+      if (t.kind != "exchange") continue;  // a connection: attributed while it is open
+      if (pid > 0) {  // tap traffic no longer shows as an AI API connection: it is the remote inference
+        (void)tracker_.observe(pid, "remote_api", t.e.provider, t.e.bytes_out, t.e.bytes_in, 0,
+                               std::max<std::int64_t>(t.e.duration_ms, 1), now_ms);  // not a member: not one
+      }
+      HS_RETURN_IF_FAILED(emit_text(std::move(t.e), pid, now_ms));
+    }
+  }
+  if (!opts_.transcripts || now_ms < next_transcripts_) return SRESULT::Ok;
+  next_transcripts_ = now_ms + opts_.transcripts_poll.count();
+  // The people running workloads (unless the homes were given), on every pass: a home found here is scanned at
+  // once, so an agent's turns show seconds after it is classified, not at the next rescan.
+  bool added = false;
+  std::vector<std::int64_t> owners;
+  HS_RETURN_IF_FAILED(tracker_.members(owners));
+  for (const std::int64_t m : opts_.transcript_homes.empty() ? owners : std::vector<std::int64_t>{}) {
+    AiWorkloadInfo w;
+    std::string home;
+    if (homes_.size() >= kMaxHomes || HS_FAILED(tracker_.member_of(m, w)) || w.uid < 500 ||
+        HS_FAILED(home_of(w.uid, home))) {
+      continue;
+    }
+    if (homes_.insert(home).second) {
+      added = true;
+      HS_TRACE_INFO(kComponent, "AI transcripts: following the agent transcripts of {} user(s)", homes_.size());
+    }
+  }
+  const bool rescan = added || now_ms >= next_rescan_;
+  if (rescan) {
+    next_rescan_ = now_ms + opts_.transcripts_rescan.count();
+    for (const auto& h : homes_) {
+      (void)tailer_.add_root(h + "/.claude/projects", AiTranscriptFormat::ClaudeCode, "Claude Code", "anthropic");
+      (void)tailer_.add_root(h + "/.codex/sessions", AiTranscriptFormat::Codex, "Codex", "openai");  // NoOp: known
+    }
+  }
+  std::vector<AiExchange> got;
+  HS_RETURN_IF_FAILED(tailer_.poll(rescan, wall_now_ms(), got));
+  if (got.empty()) return SRESULT::Ok;
+  std::vector<std::int64_t> members;
+  HS_RETURN_IF_FAILED(tracker_.members(members));
+  for (AiExchange& e : got) {
+    std::int64_t pid = 0;  // the running workload of that agent whose owner's home holds the file
+    for (const std::int64_t m : members) {
+      AiWorkloadInfo w;
+      std::string home;
+      if (HS_FAILED(tracker_.member_of(m, w)) || m != w.root_pid || w.product != e.product ||
+          HS_FAILED(home_of(w.uid, home)) || e.file.compare(0, home.size() + 1, home + "/") != 0) {
+        continue;
+      }
+      pid = m;
+      break;
+    }
+    HS_RETURN_IF_FAILED(emit_text(std::move(e), pid, now_ms));
+  }
+  return SRESULT::Ok;
 }
 
 SRESULT AiWorkloadActor::inspect(std::int64_t pid, Known& out) {

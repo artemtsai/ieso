@@ -354,8 +354,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: AI assistant (FR-24)
 
-    /// Ten small calls to Anthropic's API over 30 s, without an API key: each is refused (401), and no prompt or
-    /// account data is sent. The traffic is what the sensor sees: an app talking to a known AI API host.
+    /// Ten small calls to Anthropic's API over 30 s, without an API key: each is refused (401), and no account data
+    /// is sent. The traffic is what the sensor sees: an app talking to a known AI API host. Behind the AI tap
+    /// (scripts/ai_tap.sh on, sensor --ai-inference-text) each prompt shows up as inference text, with the 401 reply.
+    static let aiPrompts = [
+        "Plan the robot's next move around the obstacle on the left.",
+        "Summarize today's robot log in three bullet points.",
+        "Which joint is drawing the most power right now?",
+        "Write a short status note for the operator about the last turn.",
+        "Suggest a safer route back to the charging dock.",
+        "Explain why the robot paused for two seconds at 10:42.",
+        "Draft a maintenance reminder for the left wheel motor.",
+        "Compare this morning's battery drain with yesterday's.",
+        "List three checks to run before the next demo.",
+        "Translate the operator's last instruction into robot commands.",
+    ]
     @objc func askAI() {
         aiStatus.stringValue = "Asking the AI…"
         aiLog.info("assistant: asking the AI API")
@@ -367,10 +380,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 request.timeoutInterval = 10
                 request.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
-                let filler = String(repeating: "Plan the robot's next move. ", count: 40)  // ~1 KB, demo text only
                 request.httpBody = try? JSONSerialization.data(withJSONObject: [
-                    "model": "claude-opus-5-5", "max_tokens": 16,
-                    "messages": [["role": "user", "content": filler]]])
+                    "model": "claude-opus-5-5", "max_tokens": 64,
+                    // ~1 KB of context keeps each call above the sensor's keep-alive threshold (600 B per interval).
+                    "system": "You are the DemoApp robot assistant. Answer briefly. Robot telemetry: "
+                        + String(repeating: "joint ok, battery nominal, path clear; ", count: 22),
+                    "messages": [["role": "user", "content": AppDelegate.aiPrompts[i]]]])
                 self.aiSession.dataTask(with: request) { _, response, error in
                     let code = (response as? HTTPURLResponse)?.statusCode ?? 0
                     aiLog.info("assistant: call \(i + 1, privacy: .public) answered \(code, privacy: .public)")

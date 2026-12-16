@@ -550,3 +550,41 @@ TEST(PiiFilterAi, PrivateNamesAndOwner) {
   EXPECT_EQ(env->data_json.find("user_ref"), std::string::npos);
   EXPECT_NE(env->data_json.find("\"provider\":\"anthropic\""), std::string::npos);
 }
+
+/// FR-25: inference text leaves in full but redacted (home paths, emails, keys, IPs), with the workload owner's
+/// identity; it is not cut to the free-text cap; private names are hashed in it too.
+TEST(PiiFilterAi, InferenceTextRedacted) {
+  Rig rig;
+  PiiFilter f(rig.bus, rig.factory, Redactor("salt"), stamping(std::make_shared<TwoUsers>()));
+  IdentityStamping s = stamping(nullptr);
+  std::string mallory;
+  ASSERT_EQ(user_ref(s.key, "mallory", mallory), SRESULT::Ok);
+  std::shared_ptr<AiInferenceText> t;
+  ASSERT_EQ(rig.factory.make<AiInferenceText>(t), SRESULT::Ok);
+  t->workload_id = "ai-77-1000";
+  t->workload = "Claude Code";
+  t->process = "claude";
+  t->owner_pid = 77;  // mallory's agent
+  t->source = "proxy";
+  t->provider = "anthropic";
+  t->model = "claude-opus-5-5";
+  t->prompt = "Read /Users/mallory/payroll/q3.csv, mail it to cfo@example.com using key sk-ant-api03-" +
+              std::string(48, 'A') + " from 10.1.2.3 via payroll-sync " + std::string(2000, '.');
+  t->reply = "Done.";
+  t->tool_calls = R"([{"id":"toolu_1","name":"Read","input":{"file_path":"/Users/mallory/payroll/q3.csv"}}])";
+  t->private_names = {"payroll-sync"};
+  ASSERT_EQ(f.observe(*t), SRESULT::Ok);
+  std::shared_ptr<CloudEventSanitized> env;
+  ASSERT_EQ(f.sanitize(*t, env), SRESULT::Ok);
+  const std::string& j = env->data_json;
+  EXPECT_EQ(env->type, "com.ieso.AiInferenceText");
+  for (const char* leak : {"/Users/mallory", "cfo@example.com", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "10.1.2.3",
+                           "payroll-sync", "owner_pid", "private_names"}) {
+    EXPECT_EQ(j.find(leak), std::string::npos) << leak << " in " << j.substr(0, 400);
+  }
+  EXPECT_NE(j.find("q3.csv"), std::string::npos) << "the rest of the text stays";
+  EXPECT_NE(j.find("\"reply\":\"Done.\""), std::string::npos);
+  EXPECT_NE(j.find("\"model\":\"claude-opus-5-5\""), std::string::npos);
+  EXPECT_NE(j.find(mallory), std::string::npos) << "the workload's owner";
+  EXPECT_GT(j.size(), 2000u) << "not cut to the free-text cap";
+}

@@ -104,6 +104,7 @@ SRESULT PiiFilter::observe(const Event& ev) {
   if (const auto* ai = dynamic_cast<const AiWorkloadStarted*>(&ev)) own_pid = ai->owner_pid;
   if (const auto* ai = dynamic_cast<const AiToolUsed*>(&ev)) own_pid = ai->owner_pid;
   if (const auto* ai = dynamic_cast<const AiInferenceObserved*>(&ev)) own_pid = ai->owner_pid;
+  if (const auto* ai = dynamic_cast<const AiInferenceText*>(&ev)) own_pid = ai->owner_pid;
   if (own_pid >= 0) {
     accessor_user_ref_.clear();
     accessor_group_refs_.clear();
@@ -184,6 +185,7 @@ SRESULT PiiFilter::process_names(const Event& ev, Fields& fields) const {
   if (const auto* ai = dynamic_cast<const AiWorkloadStarted*>(&ev)) hide = &ai->private_names;
   if (const auto* ai = dynamic_cast<const AiToolUsed*>(&ev)) hide = &ai->private_names;
   if (const auto* ai = dynamic_cast<const AiInferenceObserved*>(&ev)) hide = &ai->private_names;
+  if (const auto* ai = dynamic_cast<const AiInferenceText*>(&ev)) hide = &ai->private_names;
   if (hide != nullptr) {
     if (identity_.plain_process_names) return SRESULT::Ok;
     return hide_names(*hide, fields);
@@ -223,7 +225,7 @@ SRESULT PiiFilter::process_names(const Event& ev, Fields& fields) const {
 SRESULT PiiFilter::own_identity(const Event& ev, bool& out) {
   out = dynamic_cast<const FileAccessObserved*>(&ev) != nullptr ||
          dynamic_cast<const AiWorkloadStarted*>(&ev) != nullptr || dynamic_cast<const AiToolUsed*>(&ev) != nullptr ||
-         dynamic_cast<const AiInferenceObserved*>(&ev) != nullptr;
+         dynamic_cast<const AiInferenceObserved*>(&ev) != nullptr || dynamic_cast<const AiInferenceText*>(&ev) != nullptr;
   return SRESULT::Ok;
 }
 

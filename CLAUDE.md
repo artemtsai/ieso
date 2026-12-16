@@ -35,7 +35,9 @@ so it survives the app's crash.
                   JSON schema: Claude (`claude-opus-5-5`, key from ANTHROPIC_API_KEY only, never logged), offline rules
                   (fallback, air-gapped), replay of a recorded Claude session (`recordings/`, labeled as replay).
 - `sim/`          simulated fleet (`ieso_sim`, 200 endpoints) with injected root causes (proxy, DLP extension, OS build).
-- `scripts/`      `run_tests.py`, `smoke_test.sh`, `e2e_backend.sh` (step 3), `e2e_investigation.sh` (step 4).
+- `scripts/`      `run_tests.py`, `smoke_test.sh`, `e2e_backend.sh` (step 3), `e2e_investigation.sh` (step 4),
+                  `ai_tap.sh` (route AI API traffic through the sensor's AI tap, FR-25).
+- `sensor/tools/` `ai_tap.py`: the AI tap's mitmproxy addon (copied next to the binary at build time).
 
 ## Design rules (keep consistent with DESIGN.md)
 - Actors communicate only through the bus; events immutable (`shared_ptr<const Event>`), async post only.
@@ -86,6 +88,14 @@ so it survives the app's crash.
   `--ai-files` (tenant opt-in): every file workload processes touch (eslogger file events of the programs they run,
   filtered by pid before parsing; else polled open files) -> `AiFileActivity` (internal) -> `ai_file` graph edges and
   the control plane's AI files table. Noise-filtered and capped; never detections, never in the LLM.
+- AI inference text (FR-25): `--ai-inference-text` (tenant opt-in) -> `AiInferenceText` (prompt, reply, tool calls).
+  Sources: the AI tap (the sensor runs `mitmdump -s sensor/tools/ai_tap.py` on 127.0.0.1:8890, decrypting AI provider
+  hosts only; `scripts/ai_tap.sh on|off` trusts the tenant CA `backend/certs/out/aitap/` and sets a PAC with direct
+  fallback; `demo_up.sh --ai-tap` runs it once the tap answers, `demo_down.sh` undoes it; the sensor never changes
+  system settings) and agent transcripts (Claude Code, Codex; tailed from the end).
+  Deduped (reply start, tool-call ids), 30/min and 2 MB/min, texts <= 64 KB, redacted in full by the PII filter.
+  The control plane keeps it 7 days in its own `ai_texts` table: never in events, the fleet view, Detections, the
+  investigator or the LLM.
 
 ## Skills (`.claude/skills/`)
 - `/build-test` after any change and before reporting done; `/add-actor` for a new sensor actor; `/add-event` for a

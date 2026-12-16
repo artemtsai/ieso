@@ -124,6 +124,18 @@ in an `IEventSource` thread with a stop flag and bounded waits. C objects are ow
   `event.close.{modified,target}`, `event.create.destination.{existing_file | new_path.{dir,filename}}`,
   `event.unlink.target`, `event.rename.{source,destination}`, `event.truncate.target`; a file is
   `{path, stat.st_mode}` (skip folders: `S_IFDIR`). Changing the selection means restarting eslogger: bound how often.
+- **AI inference text (FR-25):** the AI tap is `mitmdump` (Homebrew) + `sensor/tools/ai_tap.py`, a child of the
+  sensor (so never classified). `--allow-hosts` must be a regex anchored on `host(:port)?`; everything else is a raw
+  tunnel (verify: a non-AI host keeps its real issuer). Stream responses with `flow.response.stream = tee` (a
+  callable that copies and returns each chunk), or the app waits for the whole SSE body. The client port comes
+  from `flow.client_conn.peername[1]`; the sensor maps it to a pid by the libproc socket with `lport == port` and
+  `rport == tap port`, so print a `conn` line from `http_connect` while the connection is open. The tap serves its
+  own PAC (`/ieso-ai-tap.pac`, `PROXY …; DIRECT`). Node ignores the system proxy: `HTTPS_PROXY` +
+  `NODE_EXTRA_CA_CERTS`. Transcripts: Claude Code writes one line per content block sharing `message.id` (merge
+  them; skip `thinking`; `api-request*`, `attachment` and other line types are not turns); Codex rollouts use
+  `response_item` (`message`, `function_call`, `custom_tool_call`, `*_output`), `turn_context.model` and
+  `event_msg.token_count.info.last_token_usage`. Start existing files at their end; run the transcript pass before
+  the slow all-process sweep, or new files get counted as history.
 - **argv: `KERN_PROCARGS2`** = argc, exec path, NUL padding, then argc strings, then the environment (never read it).
   Other users' processes need root. argv can hold secrets: use it locally to name a tool, never in an event.
 - **Mapped images: `PROC_PIDREGIONPATHINFO` walk** (next address = region start + size; bound it). System frameworks

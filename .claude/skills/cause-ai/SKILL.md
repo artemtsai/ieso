@@ -37,6 +37,11 @@ AI detections aren't investigated, so there's no report to wait for.
   DemoApp to `notes.md`, from `cat` and `cp` to `/etc/hosts`, `cp` → `hosts.txt` (create), `mv` (rename → `hosts.bak`)
   and `rm` (delete); the exited tools are "exited" nodes. The **Files touched by AI workloads** table lists them
   all. Needs eslogger (root + Full Disk Access); polling sees only files held open.
+- **Inference text (`--ai-inference-text`, needs `scripts/ai_tap.sh on` first):** each of the ten calls shows in
+  **What AI workloads asked remote models** with its prompt ("Plan the robot's next move…"), the system prompt, and
+  the 401 error as the reply (no API key is sent). Log: `AI inference text: DemoApp -> anthropic claude-opus-5-5
+  (via proxy, …)`. Without the tap, DemoApp has no text (it keeps no transcript); Claude Code's turns still appear
+  from its transcripts.
 - **Sensor log:** `AI workload started: DemoApp …`, `AI inference: …`, `… used a new tool: git …`.
 - **Real agents too:** Claude Code, Codex or Copilot running on this Mac show up the same way, with the tools they
   run (zsh, git, rg, MCP servers).

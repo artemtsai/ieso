@@ -20,6 +20,7 @@ add_executable(ieso_tests
   pools_test.cpp
   process_graph_test.cpp
   ai_files_test.cpp
+  ai_texts_test.cpp
   ai_workload_test.cpp
   ring_test.cpp
   runtime_test.cpp

@@ -24,11 +24,15 @@ if [ -n "$pids" ]; then
   pgrep -f "ieso-sensor --target" >/dev/null && { pkill -KILL -f "ieso-sensor --target" 2>/dev/null ||
     sudo pkill -KILL -f "ieso-sensor --target"; }
   pgrep -x fs_usage >/dev/null && sudo pkill -x fs_usage   # only if a killed sensor left its fs_usage behind
+  pgrep -f "mitmdump.*ai_tap.py" >/dev/null && sudo pkill -f "mitmdump.*ai_tap.py"   # same for the AI tap
   echo "    sensor stopped"
 else
   echo "    sensor not running"
 fi
 rm -f "$DATA/sensor.pid"
+
+step "AI tap routing (FR-25): proxy setting, CA, mitmdump"
+"$ROOT/scripts/ai_tap.sh" off | sed 's/^/    /'
 
 if docker info >/dev/null 2>&1; then
   step "Investigator watcher, then the stack"
@@ -45,5 +49,18 @@ if docker info >/dev/null 2>&1; then
   left="$("${COMPOSE[@]}" ps -q 2>/dev/null)"
   [ -n "$left" ] && echo "    containers still up: $left" || echo "    no containers"
 fi
-busy="$(lsof -nP -iTCP:3000,4318,8443,8889,9443 -sTCP:LISTEN 2>/dev/null | tail -n +2)"
-[ -n "$busy" ] && { echo "    ports still in use:"; echo "$busy" | sed 's/^/      /'; } || echo "    demo ports free"
+busy="$(lsof -nP -iTCP:3000,4318,8443,8889,8890,9443 -sTCP:LISTEN 2>/dev/null | tail -n +2)"
+[ -n "$busy" ] && { echo "    ports still in use:"; echo "$busy" | sed 's/^/      /'; } || echo "    demo ports free (incl. the CorpGuard proxy 8889 and the AI tap 8890)"
+pgrep -fl "mitmdump" >/dev/null && echo "    still running: $(pgrep -fl mitmdump)" || echo "    no proxy process (mitmdump)"
+curl -sf -o /dev/null --max-time 2 http://127.0.0.1:8890/ieso-ai-tap.pac &&
+  echo "    something still answers as the AI tap on 127.0.0.1:8890" || echo "    nothing answers on the AI tap port"
+routed="$(networksetup -listallnetworkservices 2>/dev/null | tail -n +2 | sed 's/^\*//' | while IFS= read -r s; do
+  a="$(networksetup -getautoproxyurl "$s")"   # a URL left with "Enabled: No" routes nothing
+  [[ "$a" == *ieso-ai-tap.pac* && "$a" == *"Enabled: Yes"* ]] && echo "$s"; done | paste -sd, - | sed 's/,/, /g')"
+[ -n "$routed" ] && echo "    STILL ROUTED through the AI tap: $routed (run scripts/ai_tap.sh off)" ||
+  echo "    no network service points at the AI tap"
+security find-certificate -c "Ieso AI Tap CA" "$HOME/Library/Keychains/login.keychain-db" >/dev/null 2>&1 &&
+  echo "    Ieso AI Tap CA still trusted (run scripts/ai_tap.sh off)" || echo "    Ieso AI Tap CA not in the keychain"
+for v in HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY; do
+  case "${!v:-}" in *127.0.0.1:8890*|*localhost:8890*) echo "    this shell still has $v=${!v}: unset it (and NODE_EXTRA_CA_CERTS, SSL_CERT_FILE, REQUESTS_CA_BUNDLE)" ;; esac
+done

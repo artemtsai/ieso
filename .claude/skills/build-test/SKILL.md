@@ -48,6 +48,9 @@ python3 -m venv investigator/.venv && investigator/.venv/bin/pip install -r inve
 # sim (reuses the investigator venv; stdlib only)
 (cd sim && ../investigator/.venv/bin/python -m pytest -q)
 
+# the AI tap's parsers (FR-25; stdlib only, no mitmproxy needed)
+investigator/.venv/bin/python -m pytest -q sensor/tools/test_ai_tap.py
+
 # control plane (its own venv; create once)
 python3 -m venv backend/control-plane/.venv && backend/control-plane/.venv/bin/pip install -r backend/control-plane/requirements-dev.txt
 (cd backend/control-plane && IESO_NO_DEFAULT_APP=1 .venv/bin/python -m pytest -q)

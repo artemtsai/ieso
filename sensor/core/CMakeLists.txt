@@ -21,6 +21,7 @@ add_library(ieso_core STATIC
   src/pools.cpp
   src/process_graph.cpp
   src/ai_files.cpp
+  src/ai_texts.cpp
   src/ai_workload.cpp
   src/redactor.cpp
   src/runtime.cpp

@@ -8,6 +8,9 @@
 # demo's tenant opt-in. IESO_POWER_ALLOWLIST=Xcode,zoom.us keeps known-heavy apps out of power incidents.
 #   scripts/demo_up.sh --no-root  # run the sensor as you: no sudo, but watched files report changes only,
 #                                 # without reads or process names (fs_usage needs root)
+#   scripts/demo_up.sh --ai-tap   # also route this Mac's AI API traffic through the sensor's AI tap (FR-25):
+#                                 # scripts/ai_tap.sh on once the tap listens (trusts the demo CA, sets a PAC with
+#                                 # direct fallback); scripts/demo_down.sh undoes it
 #
 # By default the sensor runs as root (sudo asks for your password once), like the production LaunchDaemon. That
 # enables watched-file reads with the exact process (FR-19) and real log-level escalation.
@@ -26,8 +29,13 @@ COMPOSE=(docker compose -f "$ROOT/backend/docker-compose.yml" --profile netdemo 
 EP="ep-demo"
 OPEN_APP=1
 AS_ROOT=1
+AI_TAP=0
+TAP_PORT="${IESO_AI_TAP_PORT:-8890}"
 for a in "$@"; do
-  case "$a" in --no-app) OPEN_APP=0 ;; --no-root) AS_ROOT=0 ;; *) echo "unknown option: $a"; exit 2 ;; esac
+  case "$a" in
+    --no-app) OPEN_APP=0 ;; --no-root) AS_ROOT=0 ;; --ai-tap) AI_TAP=1 ;;
+    *) echo "unknown option: $a"; exit 2 ;;
+  esac
 done
 POLICY="$HOME/Library/Application Support/ieso/file-watch.json"   # written by DemoApp's "Watched file" group
 
@@ -94,6 +102,11 @@ echo "    $(id -un) registered in the directory (department Engineering): detect
 # ---- 4. sensor, in the background
 step "Sensor"
 mkdir -p "$DATA"
+if [ $AI_TAP -eq 1 ]; then
+  [ -f "$CERTS/aitap/mitmproxy-ca.pem" ] || "$ROOT/backend/certs/gen_certs.sh" "$EP" >/dev/null   # the AI-tap CA
+  command -v mitmdump >/dev/null || [ -x /opt/homebrew/bin/mitmdump ] || [ -x /usr/local/bin/mitmdump ] ||
+    die "--ai-tap needs mitmproxy: brew install mitmproxy"
+fi
 RUN=()
 [ $AS_ROOT -eq 1 ] && RUN=(sudo -n env HOME="$HOME")   # sudo adds SUDO_USER/SUDO_UID: the sensor uses your crash reports
 nohup ${RUN[@]+"${RUN[@]}"} "$SENSOR" --target DemoApp --data-dir "$DATA" --log-level info --endpoint-id "$EP" --tls-dir "$CERTS" \
@@ -101,7 +114,7 @@ nohup ${RUN[@]+"${RUN[@]}"} "$SENSOR" --target DemoApp --data-dir "$DATA" --log-
   --probe-key "$CERTS/probe-signing.pub.pem" --app-backend https://app-backend:9443/health \
   --demo-proxy http://localhost:8889 --app-backend-direct localhost:9443 \
   --identity-key "$CERTS/identity-hmac.key" --file-watch-policy "$POLICY" \
-  --system-wide --process-names plain --power-allowlist "${IESO_POWER_ALLOWLIST:-}" --process-graph --resolve-hosts --ai-workloads --ai-files \
+  --system-wide --process-names plain --power-allowlist "${IESO_POWER_ALLOWLIST:-}" --process-graph --resolve-hosts --ai-workloads --ai-files --ai-inference-text \
   >"$DATA/sensor.log" 2>&1 &
 echo $! >"$DATA/sensor.pid"
 for _ in $(seq 1 30); do grep -q "backend reachable: online" "$DATA/sensor.log" 2>/dev/null && break; sleep 1; done
@@ -109,6 +122,20 @@ if ! grep -q "backend reachable: online" "$DATA/sensor.log"; then
   tail -20 "$DATA/sensor.log"; die "the sensor did not come online (log: $DATA/sensor.log)"
 fi
 echo "    online over TLS 1.3 + mTLS as $([ $AS_ROOT -eq 1 ] && echo root || echo you) (pid $(cat "$DATA/sensor.pid"), log: $DATA/sensor.log)"
+
+# ---- 4b. AI tap routing (--ai-tap): only once the tap listens, so AI traffic never points at nothing
+if [ $AI_TAP -eq 1 ]; then
+  step "AI tap routing"
+  tap_up() { curl -sf -o /dev/null --max-time 2 "http://127.0.0.1:$TAP_PORT/ieso-ai-tap.pac"; }  # a root tap: no lsof
+  for _ in $(seq 1 20); do tap_up && break; sleep 1; done
+  if ! tap_up; then
+    grep -E "AI tap|mitmdump" "$DATA/sensor.log" | tail -5 | sed 's/^/    /'
+    echo "    the AI tap is not listening on 127.0.0.1:$TAP_PORT: routing not set (inference text from transcripts only)"
+  else
+    IESO_AI_TAP_PORT="$TAP_PORT" "$ROOT/scripts/ai_tap.sh" on | grep -v "^#\|^export\|^The sensor" | sed 's/^/    /'
+    echo "    CLI agents (Claude Code, Codex): in their shell, eval \"\$(scripts/ai_tap.sh env | grep ^export)\""
+  fi
+fi
 
 # ---- 5. DemoApp, ready to click
 # Launched with the demo-network arguments, so its "Network failure" button goes through the CorpGuard proxy (the
@@ -135,6 +162,7 @@ cat <<EOF
                    scripts/demo_fault.sh crash | hang | leak | network | permission
     Watch a file:  DemoApp's "Watched file" group, or scripts/demo_fault.sh file [PATH]
     Asset graph:   http://localhost:3000/d/ieso-asset-graph/ieso-asset-graph?orgId=1&var-endpoint=$EP (first snapshot ~5 s)
+    AI texts:      bottom of the endpoint dashboard ("What AI workloads asked remote models")$([ $AI_TAP -eq 1 ] && echo "; AI tap routing on (scripts/ai_tap.sh status)")
     Sensor log:    tail -f $DATA/sensor.log
     Stop:          scripts/demo_down.sh
 EOF

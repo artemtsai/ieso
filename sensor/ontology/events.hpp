@@ -28,6 +28,7 @@
  *  | AiWorkloadStarted              | Incident | NeverDrop  | yes    |
  *  | AiToolUsed                     | Incident | NeverDrop  | yes    |
  *  | AiInferenceObserved            | Incident | NeverDrop  | yes    |
+ *  | AiInferenceText                | Incident | NeverDrop  | yes    |
  *  | AiFileActivity                 | Routine  | DropOldest | no     |
  *  | DiagnosticEscalationRequested  | Control  | NeverDrop  | no     |
  *  | IncidentBundleReady            | Incident | NeverDrop  | yes    |
@@ -453,6 +454,40 @@ struct AiInferenceObserved final : Event {
   SRESULT fields(Fields& out) const override;
 };
 
+/**
+ * @brief What an AI workload said to a remote model and what it answered (FR-25, `--ai-inference-text`, tenant
+ *        opt-in): one prompt and its reply.
+ * @note Sources: "proxy" (the AI tap, a local TLS-inspecting proxy that decrypts AI-provider hosts only) and
+ *       "transcript" (the conversation files agents keep on disk). The same turn seen by both is sent once. Texts are
+ *       capped (64 KB prompt and reply) and redacted by the PII filter (home paths, emails, IPs, keys). A record, not
+ *       a detection to investigate: it never reaches the investigator or the LLM.
+ */
+struct AiInferenceText final : Event {
+  IESO_EVENT_TRAITS(AiInferenceText, Incident, NeverDrop, true)
+  std::string workload_id;     ///< Workload it belongs to ("" when its agent is no longer running).
+  std::string workload;        ///< Workload product name.
+  std::string process;         ///< Process that sent it.
+  std::int64_t pid = 0;        ///< Its pid (0 when unknown).
+  std::int64_t owner_pid = 0;  ///< Workload root (identity stamping only; never sent).
+  std::vector<std::string> private_names;  ///< Names to pseudonymize (not catalog products or system tools).
+  std::string source;          ///< "proxy" or "transcript".
+  std::string provider;        ///< "anthropic", "openai", ...
+  std::string host;            ///< API host (proxy), "" otherwise.
+  std::string model;           ///< Model id, "" when unknown.
+  std::string prompt;          ///< What was sent: the new user turn or tool results.
+  std::string system;          ///< System prompt (proxy only; first 2 KB).
+  std::string reply;           ///< Reply text.
+  std::string tool_calls;      ///< JSON array of {"id","name","input"}, "" when none.
+  std::int64_t tokens_in = 0;  ///< Input tokens, 0 when unknown.
+  std::int64_t tokens_out = 0; ///< Output tokens.
+  std::int64_t status = 0;     ///< HTTP status (proxy), 0 otherwise.
+  std::int64_t duration_ms = 0;  ///< Request to end of reply (proxy), 0 otherwise.
+  bool truncated = false;      ///< A cap cut some text.
+  std::string scope = "system";  ///< Always "system".
+  /// @copydoc Event::fields
+  SRESULT fields(Fields& out) const override;
+};
+
 /// @brief A process of an AI workload, as AiFileActivity reports it.
 struct AiMember {
   std::int64_t pid = 0;   ///< Pid.
@@ -638,7 +673,7 @@ class CloudEventSanitized final : public Event {
 using AllEvents =
     TypeList<DeviceBootstrapped, CertificateAssigned, ConfigRefreshTriggered, ConfigurationUpdated, TargetLifecycle,
              TelemetrySnapshotCaptured, ResourceSampled, ResponsivenessProbed, LogRecordObserved, UserVisibleErrorObserved, ProcessHangDetected,
-             ProcessCrashDetected, ResourceAnomalyDetected, PowerAnomalyDetected, ProcessGraphSnapshot, FileAccessObserved, BehaviorObserved, AiWorkloadStarted, AiToolUsed, AiInferenceObserved, AiFileActivity, DiagnosticEscalationRequested, IncidentBundleReady,
+             ProcessCrashDetected, ResourceAnomalyDetected, PowerAnomalyDetected, ProcessGraphSnapshot, FileAccessObserved, BehaviorObserved, AiWorkloadStarted, AiToolUsed, AiInferenceObserved, AiInferenceText, AiFileActivity, DiagnosticEscalationRequested, IncidentBundleReady,
              ProbeRequested, ProbeResultReady, SpooledEvent, SpoolStorageUpdated, NetworkStatusChanged,
              TelemetryDelivered>;
 

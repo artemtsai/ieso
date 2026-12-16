@@ -11,6 +11,10 @@
  *     for `--ai-files`: file events, but only from the programs AI workloads run (eslogger can filter by program
  *     path, not by pid), and in-process only from workload pids (a cheap pid check before the JSON parse). A new
  *     program list restarts it; the actor bounds how often.
+ *   - AiTapSource runs the AI tap for `--ai-inference-text` (FR-25): `mitmdump` with `sensor/tools/ai_tap.py`, on
+ *     127.0.0.1 only, decrypting AI-provider hosts only (`--allow-hosts`; every other host is an opaque tunnel). The
+ *     addon prints one JSON line per client connection and per exchange; they are parsed here and queued.
+ *     Apps reach it only when routed to it (`scripts/ai_tap.sh on`); the sensor changes no system setting.
  *   - AiHostResolver forward-resolves the catalog's provider hosts on a worker thread every `period`, so a socket's
  *     remote address can be named "anthropic" without reverse DNS. CDN-fronted hosts rotate addresses: answers are
  *     kept for a day, bounded, and a miss only means the connection is not recognised.
@@ -30,6 +34,7 @@
 #include <vector>
 
 #include "ieso/core/ai_files.hpp"
+#include "ieso/core/ai_texts.hpp"
 #include "ieso/core/ai_workload.hpp"
 #include "ieso/core/event_source.hpp"
 #include "ieso/core/sresult.hpp"
@@ -130,6 +135,65 @@ class EsloggerFileSource final {
   mutable std::mutex mu_;                 ///< Guards queue_ and pids_.
   std::vector<EsFileOp> queue_;           ///< Parsed events.
   std::set<std::int64_t> pids_;           ///< Pids kept.
+};
+
+/// @brief How to run the AI tap.
+struct AiTapOptions {
+  std::string mitmdump;       ///< mitmdump executable (absolute path).
+  std::string script;         ///< ai_tap.py.
+  std::string confdir;        ///< mitmproxy confdir holding the tenant AI-tap CA (mitmproxy-ca.pem).
+  std::int64_t port = 8890;   ///< Listen port on 127.0.0.1.
+  std::string allow_hosts;    ///< Regex of the hosts it decrypts (the catalog's AI provider hosts).
+  std::string providers;      ///< "host=provider,..." so the addon can name the provider.
+};
+
+/// @brief One AI tap line: "conn" (a client connected) or "exchange".
+struct AiTapLine {
+  std::string kind;  ///< "conn" or "exchange".
+  AiExchange e;      ///< Exchange (for "conn": port, host, provider).
+};
+
+/**
+ * @brief The AI tap (FR-25): mitmdump with the Ieso addon, as a child of the sensor.
+ */
+class AiTapSource final {
+ public:
+  /// @brief Lines kept at most between drains (more are counted as dropped).
+  static constexpr std::size_t kMaxQueue = 1024;
+
+  /// @brief Source; start() spawns mitmdump.
+  AiTapSource() = default;
+  ~AiTapSource();
+  AiTapSource(const AiTapSource&) = delete;             ///< Not copyable.
+  AiTapSource& operator=(const AiTapSource&) = delete;  ///< Not copyable.
+
+  /**
+   * @brief Starts the tap (restarted with a pause when it exits).
+   * @param[in] opts How. @return SRESULT::Ok, NoOp (running), NotFound (no mitmdump or script) or InvalidArgument.
+   */
+  SRESULT start(const AiTapOptions& opts);
+  /// @brief Stops it. @return SRESULT::Ok or NoOp.
+  SRESULT stop();
+  /**
+   * @brief Moves queued lines into @p out.
+   * @param[out] out Lines, oldest first.
+   * @retval SRESULT::Ok
+   * @retval SRESULT::Closed The tap is not running (it kept failing).
+   */
+  SRESULT drain(std::vector<AiTapLine>& out);
+  /// @brief Lines dropped because the queue was full. @param[out] out Count. @return SRESULT::Ok.
+  SRESULT dropped(std::int64_t& out) const;
+
+ private:
+  /// @brief Reader loop. @param[in] argv Command. @return SRESULT::Ok when stopped or given up.
+  SRESULT loop(std::vector<std::string> argv);
+
+  std::thread thread_;                    ///< Reader.
+  std::atomic<bool> stop_{false};         ///< Exit flag.
+  std::atomic<bool> running_{false};      ///< The tap is (or will be again) running.
+  std::atomic<std::int64_t> dropped_{0};  ///< Queue overflow.
+  std::mutex mu_;                         ///< Guards queue_.
+  std::vector<AiTapLine> queue_;          ///< Parsed lines.
 };
 
 /**

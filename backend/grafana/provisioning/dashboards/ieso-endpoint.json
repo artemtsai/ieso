@@ -174,6 +174,25 @@
           "value": ""
         },
         "description": "A picked moment (Unix ms) from the step bar or timeline; empty = end of the time range"
+      },
+      {
+        "name": "ai_text",
+        "label": "AI exchange",
+        "type": "textbox",
+        "hide": 2,
+        "query": "",
+        "current": {
+          "text": "",
+          "value": ""
+        },
+        "options": [
+          {
+            "selected": true,
+            "text": "",
+            "value": ""
+          }
+        ],
+        "description": "Set by a prompt or reply link: the exchange shown in full"
       }
     ]
   },
@@ -2029,6 +2048,427 @@
       }
     },
     {
+      "id": 32,
+      "type": "row",
+      "title": "AI conversations (prompts and replies)",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 65,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 33,
+      "type": "table",
+      "title": "What AI workloads asked remote models (prompts and replies)",
+      "datasource": {
+        "type": "yesoreyeram-infinity-datasource",
+        "uid": "ieso-api"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 66,
+        "w": 24,
+        "h": 12
+      },
+      "description": "Every prompt an AI workload sent to a remote model and the reply, newest first (FR-25, the sensor's --ai-inference-text, a tenant opt-in). Source proxy: the AI tap, a local TLS-inspecting proxy that decrypts AI provider hosts only (scripts/ai_tap.sh on routes them to it); transcript: the conversation files agents keep (Claude Code, Codex). Texts are redacted on the Mac (home paths, emails, IPs, keys) and never reach the investigator or the LLM. Click a Prompt or Reply to read the exchange in full below.",
+      "targets": [
+        {
+          "refId": "ai_texts",
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "ieso-api"
+          },
+          "type": "json",
+          "source": "url",
+          "parser": "backend",
+          "format": "table",
+          "url": "http://control-plane:8000/v1/admin/ai_texts",
+          "url_options": {
+            "method": "GET",
+            "params": [
+              {
+                "key": "endpoint",
+                "value": "$endpoint"
+              },
+              {
+                "key": "start",
+                "value": "${__from}"
+              },
+              {
+                "key": "end",
+                "value": "${__to}"
+              },
+              {
+                "key": "match",
+                "value": ""
+              }
+            ]
+          },
+          "root_selector": "",
+          "columns": [
+            {
+              "selector": "time",
+              "text": "Time",
+              "type": "timestamp_epoch"
+            },
+            {
+              "selector": "workload",
+              "text": "Workload",
+              "type": "string"
+            },
+            {
+              "selector": "process",
+              "text": "Process",
+              "type": "string"
+            },
+            {
+              "selector": "user",
+              "text": "User",
+              "type": "string"
+            },
+            {
+              "selector": "provider",
+              "text": "Provider",
+              "type": "string"
+            },
+            {
+              "selector": "model",
+              "text": "Model",
+              "type": "string"
+            },
+            {
+              "selector": "source",
+              "text": "Source",
+              "type": "string"
+            },
+            {
+              "selector": "prompt",
+              "text": "Prompt",
+              "type": "string"
+            },
+            {
+              "selector": "reply",
+              "text": "Reply",
+              "type": "string"
+            },
+            {
+              "selector": "tools",
+              "text": "Tool calls",
+              "type": "string"
+            },
+            {
+              "selector": "tokens",
+              "text": "Tokens in / out",
+              "type": "string"
+            },
+            {
+              "selector": "status",
+              "text": "HTTP",
+              "type": "string"
+            },
+            {
+              "selector": "truncated",
+              "text": "Cut",
+              "type": "string"
+            },
+            {
+              "selector": "id",
+              "text": "Id",
+              "type": "string"
+            }
+          ]
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "filterable": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Time"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 170
+              },
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Workload"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 130
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Process"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 110
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "User"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 130
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Provider"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 90
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Model"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 150
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Source"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 90
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Prompt"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 380
+              },
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Read this exchange in full (below)",
+                    "url": "/d/ieso-endpoint/ieso-endpoint?orgId=1&${endpoint:queryparam}&var-ai_text=${__data.fields.Id}&${__url_time_range}"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Reply"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 300
+              },
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Read this exchange in full (below)",
+                    "url": "/d/ieso-endpoint/ieso-endpoint?orgId=1&${endpoint:queryparam}&var-ai_text=${__data.fields.Id}&${__url_time_range}"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Tool calls"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 130
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Tokens in / out"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 120
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "HTTP"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 60
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Cut"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 50
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Id"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 80
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      }
+    },
+    {
+      "id": 34,
+      "type": "table",
+      "title": "Exchange in full ${ai_text}",
+      "datasource": {
+        "type": "yesoreyeram-infinity-datasource",
+        "uid": "ieso-api"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 78,
+        "w": 24,
+        "h": 14
+      },
+      "description": "The exchange picked in the table above: who sent it, the prompt, the system prompt (proxy only), the reply and the tool calls, redacted as they left the Mac.",
+      "targets": [
+        {
+          "refId": "ai_text",
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "ieso-api"
+          },
+          "type": "json",
+          "source": "url",
+          "parser": "backend",
+          "format": "table",
+          "url": "http://control-plane:8000/v1/admin/ai_texts/${ai_text}",
+          "url_options": {
+            "method": "GET",
+            "params": []
+          },
+          "root_selector": "",
+          "columns": [
+            {
+              "selector": "part",
+              "text": "Part",
+              "type": "string"
+            },
+            {
+              "selector": "text",
+              "text": "Text",
+              "type": "string"
+            }
+          ]
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "cellOptions": {
+              "type": "auto",
+              "wrapText": true
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Part"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 130
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": false,
+        "cellHeight": "lg",
+        "footer": {
+          "show": false
+        }
+      }
+    },
+    {
       "id": 27,
       "type": "row",
       "title": "Evidence chain",
@@ -2036,7 +2476,7 @@
       "panels": [],
       "gridPos": {
         "x": 0,
-        "y": 65,
+        "y": 92,
         "w": 24,
         "h": 1
       }
@@ -2052,7 +2492,7 @@
       "description": "Root cause, reasoner and the evidence chain of each report, newest first. With an incident selected (a click in either table), the detection itself is shown too, so file accesses, behaviors and not-yet-investigated incidents always have details.",
       "gridPos": {
         "x": 0,
-        "y": 66,
+        "y": 93,
         "w": 24,
         "h": 13
       },
@@ -2093,7 +2533,7 @@
       "panels": [],
       "gridPos": {
         "x": 0,
-        "y": 79,
+        "y": 106,
         "w": 24,
         "h": 1
       }
@@ -2108,7 +2548,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 80,
+        "y": 107,
         "w": 24,
         "h": 8
       },
@@ -2136,7 +2576,7 @@
       "panels": [],
       "gridPos": {
         "x": 0,
-        "y": 88,
+        "y": 115,
         "w": 24,
         "h": 1
       }
@@ -2151,7 +2591,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 89,
+        "y": 116,
         "w": 24,
         "h": 10
       },
@@ -2178,7 +2618,7 @@
       "collapsed": true,
       "gridPos": {
         "x": 0,
-        "y": 99,
+        "y": 126,
         "w": 24,
         "h": 1
       },
@@ -2194,7 +2634,7 @@
           "description": "Per round: Claude's thinking summary (the API returns a summary, never the raw chain of thought), the hypotheses it returned, what the policy layer approved or rejected, and the probe results that fed the next round. Opened from a Reasoner cell in the reports table; Esc returns to the dashboard.",
           "gridPos": {
             "x": 0,
-            "y": 89,
+            "y": 116,
             "w": 24,
             "h": 22
           },

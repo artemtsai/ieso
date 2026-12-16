@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -52,6 +53,7 @@
 #include "ieso/macos/ecdsa_probe_verifier.hpp"
 #include "ieso/macos/macos_identity_source.hpp"
 #include "ieso/macos/macos_diagnostics_platform.hpp"
+#include "ieso/macos/proc_info.hpp"
 #include "process_watcher/process_watcher.hpp"
 #include "resource_sampler/resource_sampler.hpp"
 #include "ui_observer/ui_observer.hpp"
@@ -234,6 +236,11 @@ struct Args {
   bool ai_workloads = false;        ///< FR-24: detect AI workloads, their tools and inferences.
   std::string ai_signatures;        ///< FR-24: AI signature catalog override (JSON), "" = built in.
   bool ai_files = false;            ///< FR-24: what AI workloads touch on disk (tenant opt-in: file names).
+  bool ai_texts = false;            ///< FR-25: prompts and replies of AI workloads (tenant opt-in: content).
+  std::string ai_tap_mitmdump;      ///< FR-25: mitmdump path, "" = Homebrew's.
+  std::string ai_tap_script;        ///< FR-25: ai_tap.py, "" = next to the binary (<build>/sensor/tools/).
+  std::string ai_tap_ca;            ///< FR-25: mitmproxy confdir with the AI-tap CA, "" = <tls-dir>/aitap.
+  std::int64_t ai_tap_port = 8890;  ///< FR-25: AI tap port on 127.0.0.1 (0 = no tap: transcripts only).
   bool plain_process_names = false; ///< Tenant opt-in: other processes' names in plain text (default: keyed hashes).
   double power_threshold = 10.0;    ///< Power incident: CPU % of one core, sustained (AC).
   double power_threshold_battery = 10.0;  ///< Same on battery.
@@ -291,6 +298,21 @@ ieso::SRESULT parse_args(int argc, char** argv, Args& out) {
     } else if (a == "--ai-files") {
       out.ai_files = true;
       out.ai_workloads = true;
+    } else if (a == "--ai-inference-text") {
+      out.ai_texts = true;
+      out.ai_workloads = true;
+    } else if (a == "--ai-tap-mitmdump" && has_value) {
+      out.ai_tap_mitmdump = argv[++i];
+    } else if (a == "--ai-tap-script" && has_value) {
+      out.ai_tap_script = argv[++i];
+    } else if (a == "--ai-tap-ca" && has_value) {
+      out.ai_tap_ca = argv[++i];
+    } else if (a == "--ai-tap-port" && has_value) {
+      const std::string v = argv[++i];
+      const auto [end, ec] = std::from_chars(v.data(), v.data() + v.size(), out.ai_tap_port);
+      if (ec != std::errc() || end != v.data() + v.size() || out.ai_tap_port < 0 || out.ai_tap_port > 65535) {
+        return SRESULT::InvalidArgument;
+      }
     } else if (a == "--ai-signatures" && has_value) {
       out.ai_signatures = argv[++i];
       out.ai_workloads = true;
@@ -538,6 +560,31 @@ ieso::SRESULT run_agent(const Args& args) {
     macos::AiWorkloadOptions ai_opts;
     ai_opts.signatures_file = args.ai_signatures;
     ai_opts.files = args.ai_files;
+    ai_opts.texts = args.ai_texts;
+    if (args.ai_texts) {
+      std::error_code ec;
+      std::string mitmdump = args.ai_tap_mitmdump;
+      for (const char* c : {"/opt/homebrew/bin/mitmdump", "/usr/local/bin/mitmdump"}) {  // Homebrew (Apple, Intel)
+        if (mitmdump.empty() && std::filesystem::exists(c, ec)) mitmdump = c;
+      }
+      std::string script = args.ai_tap_script;
+      std::string exe;
+      if (script.empty() && HS_SUCCEEDED(macos::pid_path(getpid(), exe))) {
+        script = (std::filesystem::path(exe).parent_path().parent_path() / "tools" / "ai_tap.py").string();
+      }
+      std::string ca = args.ai_tap_ca;
+      if (ca.empty() && !args.tls_dir.empty()) ca = (args.tls_dir / "aitap").string();
+      if (ca.empty()) ca = (args.data_dir / "aitap").string();  // mitmproxy makes a CA there; trust it to use it
+      ai_opts.tap = args.ai_tap_port > 0;
+      ai_opts.tap_opts.mitmdump = mitmdump;
+      ai_opts.tap_opts.script = script;
+      ai_opts.tap_opts.confdir = std::filesystem::absolute(ca, ec).string();
+      ai_opts.tap_opts.port = args.ai_tap_port;
+      if (ai_opts.tap && mitmdump.empty()) {
+        HS_TRACE_WARNING(kComponent, "mitmdump not found (brew install mitmproxy, or --ai-tap-mitmdump PATH); "
+                                     "inference text comes from agent transcripts only");
+      }
+    }
     HS_RETURN_IF_FAILED(runtime.add(std::make_shared<macos::AiWorkloadActor>(bus, factory, clock, ai_opts)));
   }
   if (args.system_wide) {
@@ -580,7 +627,9 @@ int main(int argc, char** argv) {
         "                     [--file-watch-policy ~/Library/Application\\ Support/ieso/file-watch.json]\n"
         "                     [--system-wide [--process-names plain|hashed] [--power-threshold 10]\n"
         "                      [--power-threshold-battery 10] [--power-allowlist Xcode,zoom.us]]\n"
-        "                     [--process-graph [--resolve-hosts]] [--ai-workloads [--ai-signatures FILE] [--ai-files]]\n",
+        "                     [--process-graph [--resolve-hosts]] [--ai-workloads [--ai-signatures FILE] [--ai-files]]\n"
+        "                     [--ai-inference-text [--ai-tap-port 8890] [--ai-tap-ca DIR] [--ai-tap-mitmdump PATH]\n"
+        "                      [--ai-tap-script FILE]]\n",
         stderr);
     return 2;
   }

@@ -116,6 +116,7 @@ FR-1 to FR-10 keep the original intent, with mechanisms made concrete. FR-11 to 
 | FR-22 | Power consumption | Any process above 10 % CPU (one core) sustained over 60 s is a Power incident with energy and wakeups, battery-aware and allowlisted; it ends with a "back to normal" detection (§9.10). | Diagnosis loop (new) |
 | FR-23 | Asset graph | Every process and its interactions (parent, Unix sockets, pipes, loopback TCP, network, shared files) as a graph per endpoint, a snapshot per minute kept 24 h, shown in Grafana's Node Graph with incidents overlaid (§9.11). | Diagnosis loop (new) |
 | FR-24 | AI workloads | Recognise AI workloads from outside their processes (agents, assistant apps, local model runtimes, apps calling AI APIs, MCP servers, ML libraries with typical GPU use) and report when one starts, runs an inference (remote API, local GPU, local model server) or uses a new tool (§9.12); with `--ai-files`, every file its processes touch, shown in the asset graph. Detections, not investigated. | Detection (new) |
+| FR-25 | AI inference text | With `--ai-inference-text` (tenant opt-in), the prompt each AI workload sends to a remote model and the reply: from a local AI tap (mitmproxy decrypting AI provider hosts only) and from agent transcripts (Claude Code, Codex); deduped, capped, redacted on the Mac, kept 7 days in their own table (§9.13). Records, never investigated, never in the LLM. | Detection (new) |
 
 ## 6. Non-functional requirements
 
@@ -159,6 +160,7 @@ Every event carries `id` (UUIDv7), `endpoint_id`, `ts`, `class` and `egress` fla
 | `AiWorkloadStarted` | Anomaly | Incident / never drop | Yes | Workload id, process, pid, category, product, evidence tags, signing id, scope `system` |
 | `AiToolUsed` | Anomaly | Incident / never drop | Yes | Workload id and product, tool name (no arguments), tool kind, parent, pid, source (`eslogger`/`poll`), scope `system` |
 | `AiInferenceObserved` | Anomaly | Incident / never drop | Yes | Workload id and product, process, pid, mode (`remote_api`/`local_gpu`/`local_runtime`), provider, duration, bytes out/in, GPU peak, coalesced, scope `system` |
+| `AiInferenceText` | Anomaly | Incident / never drop | Yes | `--ai-inference-text`: workload id and product, process, pid, source (`proxy`/`transcript`), provider, host, model, prompt, system prompt (proxy, 2 KB), reply, tool calls (JSON), tokens in/out, HTTP status, duration, truncated, scope `system`; texts capped at 64 KB and redacted by the PII filter; stored apart from incidents |
 | `AiFileActivity` | Telemetry | Routine / drop oldest | No (internal) | `--ai-files`: workload processes seen (pid, parent, name, product, role, exited ones too) and the files they touched since the last one (pid, path, ops, count); the Process Graph puts it in the next snapshot |
 | `DiagnosticEscalationRequested` | Diagnostics | Control / never drop | No | Reason, verbosity level, duration |
 | `IncidentBundleReady` | Diagnostics | Incident / never drop | Yes | Bundle hash, frozen rings, deep capture, baseline diff |
@@ -190,7 +192,7 @@ Fifteen actors, each with one job. Collectors only observe, the Anomaly actor on
 | Anomaly Detection | Judge hangs, crash loops and resource anomalies against thresholds and baseline | snapshots, lifecycle, logs, UI events | `ProcessHangDetected`, `ResourceAnomalyDetected`, `DiagnosticEscalationRequested` |
 | Behavior Detector | Judge the app's behavior log lines (category `behavior`, `robot action: <name>`); cap per minute | `LogRecordObserved` | `BehaviorObserved` |
 | System Monitor | All-process mode: crash reports and crash-signal exits for every process; a 5 s sweep of every process feeding the power and memory-growth rules | crash reports, kqueue exits, libproc, `proc_pid_rusage`, IOKit power source | `ProcessCrashDetected` / `ResourceAnomalyDetected` (scope `system`), `PowerAnomalyDetected` |
-| AI Workload | Classify processes as AI (catalog, code signature, ML libraries and model files, GPU use, AI API and local model-server connections); track each workload's process tree, its first use of each tool and its inference bursts; cap per minute | `eslogger` exec and file events, libproc, `nettop -m tcp`, IORegistry GPU time, getaddrinfo | `AiWorkloadStarted`, `AiToolUsed`, `AiInferenceObserved`, `AiFileActivity` |
+| AI Workload | Classify processes as AI (catalog, code signature, ML libraries and model files, GPU use, AI API and local model-server connections); track each workload's process tree, its first use of each tool and its inference bursts; cap per minute | `eslogger` exec and file events, libproc, `nettop -m tcp`, IORegistry GPU time, getaddrinfo; the AI tap (`mitmdump` + `sensor/tools/ai_tap.py`), agent transcripts | `AiWorkloadStarted`, `AiToolUsed`, `AiInferenceObserved`, `AiInferenceText`, `AiFileActivity` |
 | Process Graph | Every 60 s: read each process's parent, sockets, pipes and files (libproc), match peers into an interaction graph | libproc | `ProcessGraphSnapshot` |
 | Diagnostics | Freeze rings, raise log verbosity, take budgeted deep captures, compute baseline diff, run allowlisted probes | anomaly events, `ProbeRequested` | `IncidentBundleReady`, `ProbeResultReady` |
 | PII Filter | Redact egress-eligible events and wrap them in CloudEvents | egress-eligible types only | `CloudEventSanitized` |
@@ -480,6 +482,57 @@ processes: which processes are AI, which tools they use, and when they run an in
 - **Limits.** Without TLS SNI (a Network Extension) an API is recognised by address, so a CDN-fronted host can be
   missed or, rarely, matched by a neighbour; short-lived connections between nettop passes are missed. Inference
   inside a browser tab is the browser's traffic. Polling misses tools shorter than ~250 ms.
+
+### 9.13 What AI workloads say to remote models (FR-25)
+
+`--ai-inference-text` (a tenant opt-in: it is content, not telemetry) records each prompt an AI workload sends to a
+remote model and the reply. The text travels inside TLS and the sensor only watches from outside, so it comes from
+two places, both on the Mac:
+
+- **The AI tap (over the wire).** The sensor runs `mitmdump` with the Ieso addon (`sensor/tools/ai_tap.py`) on
+  127.0.0.1:8890, as its own child process.
+  - **What is decrypted:** only the catalog's AI provider hosts (`--allow-hosts`); every other connection that
+    reaches it is an opaque tunnel. The tenant's AI-tap CA (`backend/certs/gen_certs.sh` → `out/aitap/`) re-signs
+    those hosts.
+  - **How apps reach it:** `scripts/ai_tap.sh on` trusts that CA in the login keychain and points each network
+    service at a PAC file the tap serves. Only AI hosts go to the tap, with a direct fallback: when the tap or the
+    sensor is down, nothing breaks. `off` restores both. CLI agents ignore the system proxy; `ai_tap.sh env` prints
+    `HTTPS_PROXY` and `NODE_EXTRA_CA_CERTS` for them. The sensor itself never changes a system setting.
+  - **What the addon reads:** the Anthropic Messages, OpenAI Chat Completions and Responses, and Gemini
+    `generateContent` bodies, with a generic fallback. The prompt is the new part of the conversation (the trailing
+    user and tool turns), not the whole history. Streams are passed through chunk by chunk and reassembled from a
+    copy, so the app sees no delay. A refused call (401 without a key) still shows its prompt, with the error as
+    the reply.
+  - **Which process:** each client connection is printed when it opens. The actor finds the process holding that
+    loopback port (libproc sockets of workload members, then of other non-system processes) and caches it. A
+    process calling an AI API through the tap becomes a workload, just as a direct connection makes it one. Tap
+    traffic also counts as remote inference (`AiInferenceObserved`), since it no longer shows as an AI API
+    connection.
+- **Agent transcripts (on disk).** Claude Code (`~/.claude/projects/*/*.jsonl`) and the OpenAI Codex CLI
+  (`~/.codex/sessions/**/*.jsonl`) keep every turn. The actor tails the files of the people running workloads.
+  - **What is read:** from each file's end (no history backfill), at most 64 files (a newer one replaces the least
+    recently modified), 256 KB per pass, and only complete lines.
+  - **Turns:** the lines of one assistant message are merged; thinking is never kept. Tool results become the next
+    prompt.
+  - **Why both sources:** this covers apps that pin certificates or skip the proxy.
+- **Once, capped, redacted.**
+  - **Dedupe:** the same turn is usually seen by both sources. The second copy is dropped, keyed on the reply's
+    first characters and tool-call ids, within 2 minutes.
+  - **Caps:** 30 exchanges and 2 MB per minute; texts are capped at 64 KB, the system prompt at 2 KB and tool calls
+    at 16 KB, cut as whole items.
+  - **Redaction:** the PII filter redacts every text in full (home paths, emails, IPs, keys and long secrets), not
+    just to the free-text cap. Process names are pseudonymized like other system-scope events, and the workload
+    owner's `user_ref` is stamped (FR-18).
+- **Backend.** `AiInferenceText` is stored in its own `ai_texts` table for 7 days, never in the events table.
+  - **What never sees it:** the fleet view, the investigator, the LLM and the Detections stream.
+  - **Where it shows:** the **What AI workloads asked remote models** tables on the endpoint and asset-graph
+    dashboards, newest first, with previews and the user resolved by the control plane. A row opens the exchange in
+    full (prompt, system prompt, reply and tool calls).
+- **Limits.** Apps that pin certificates, or bypass both the system proxy and the environment, are not seen over the
+  wire; only Claude Code and Codex transcripts are read (Cursor's SQLite store is next). Production would replace the
+  PAC and proxy with a Network Extension transparent proxy, a system extension, so no setting is needed (no kexts).
+  Inference text is the most sensitive data Ieso can collect, which is why it is opt-in per tenant, capped and
+  redacted, and never reaches any model.
 
 ## 10. Remote investigation and the AI investigator
 

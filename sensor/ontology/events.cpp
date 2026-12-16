@@ -261,6 +261,28 @@ SRESULT AiInferenceObserved::fields(Fields& out) const {
   return add(out, "scope", scope);
 }
 
+SRESULT AiInferenceText::fields(Fields& out) const {
+  HS_RETURN_IF_FAILED(add_verbatim(out, "workload_id", workload_id));
+  HS_RETURN_IF_FAILED(add(out, "workload", workload, true));
+  HS_RETURN_IF_FAILED(add(out, "process", process, true));
+  HS_RETURN_IF_FAILED(add(out, "pid", pid));
+  HS_RETURN_IF_FAILED(add(out, "source", source));
+  HS_RETURN_IF_FAILED(add(out, "provider", provider));
+  HS_RETURN_IF_FAILED(add(out, "host", host));
+  HS_RETURN_IF_FAILED(add(out, "model", model));
+  // The texts: redacted in full (not free text, whose cap is a few hundred bytes); capped at the source.
+  HS_RETURN_IF_FAILED(add(out, "prompt", prompt));
+  HS_RETURN_IF_FAILED(add(out, "system", system));
+  HS_RETURN_IF_FAILED(add(out, "reply", reply));
+  HS_RETURN_IF_FAILED(add(out, "tool_calls", tool_calls));
+  HS_RETURN_IF_FAILED(add(out, "tokens_in", tokens_in));
+  HS_RETURN_IF_FAILED(add(out, "tokens_out", tokens_out));
+  HS_RETURN_IF_FAILED(add(out, "status", status));
+  HS_RETURN_IF_FAILED(add(out, "duration_ms", duration_ms));
+  HS_RETURN_IF_FAILED(add_b(out, "truncated", truncated));
+  return add(out, "scope", scope);
+}
+
 SRESULT AiFileActivity::fields(Fields& out) const {  // internal: counts only, for traces and tests
   HS_RETURN_IF_FAILED(add(out, "members", static_cast<std::int64_t>(members.size())));
   HS_RETURN_IF_FAILED(add(out, "files", static_cast<std::int64_t>(files.size())));

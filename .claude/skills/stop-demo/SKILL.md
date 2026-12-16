@@ -22,6 +22,14 @@ sleep 2; pgrep -fl ieso-sensor && pkill -KILL -f "ieso-sensor --target"   # only
 SIGTERM matters: on a clean shutdown the sensor writes its flight-recorder checkpoint (NFR-11) and flushes the
 spool. Use `-KILL` only when a process is still there after 2 s.
 
+## 1b. AI tap routing (FR-25)
+```sh
+scripts/ai_tap.sh off   # PAC setting restored on every network service, Ieso AI Tap CA removed, stray mitmdump stopped
+```
+`demo_down.sh` runs it for you. Nothing of the tap may survive the demo: no network service pointing at
+`ieso-ai-tap.pac`, no trusted *Ieso AI Tap CA*, no `mitmdump`, port 8890 free. Shells where you exported the
+`ai_tap.sh env` lines keep them: `unset HTTPS_PROXY NODE_EXTRA_CA_CERTS SSL_CERT_FILE REQUESTS_CA_BUNDLE` there.
+
 ## 2. Watcher first, then the stack
 The watcher makes live Claude calls for every new incident. Stop it before anything else in the backend, so a late
 incident can't start a paid investigation during shutdown.
@@ -37,7 +45,8 @@ All three profiles must be named. Otherwise `down` leaves the netdemo proxy, the
 ```sh
 pgrep -fl "DemoApp|ieso-sensor" || echo "no local processes"
 docker compose -f backend/docker-compose.yml --profile netdemo --profile tools --profile watch ps --format '{{.Service}}' | grep . || echo "no containers"
-lsof -nP -iTCP:3000,4318,8443,8889,9443 -sTCP:LISTEN 2>/dev/null || echo "demo ports free"
+lsof -nP -iTCP:3000,4318,8443,8889,8890,9443 -sTCP:LISTEN 2>/dev/null || echo "demo ports free"
+scripts/ai_tap.sh status   # every service "URL: (null)" or your own; CA not trusted; mitmdump not running
 ```
 Report each line's result. If a port is still in use, name the process holding it. Don't kill anything that the demo
 didn't start.

@@ -461,3 +461,45 @@ def test_ai_files_table(tmp_path):
     nodes = {n["id"]: n for n in c.get("/v1/admin/graph", params={"endpoint": "ep-demo", "at": T0 + 1,
                                                                     "table": "nodes"}).json()}
     assert nodes["p:12"]["subtitle"] == "pid 12 · exited"
+
+
+def _text_event(eid, iso_time, **data):
+    base = {"scope": "system", "workload": "Claude Code", "process": "claude", "pid": 10, "source": "proxy",
+            "provider": "anthropic", "model": "claude-opus-5-5", "prompt": "Fix   the\\ntest", "reply": "Done.",
+            "tool_calls": '[{"id":"toolu_1","name":"Edit","input":{}}]', "tokens_in": 120, "tokens_out": 30,
+            "status": 200, "user_ref": "r" * 32}
+    base.update(data)
+    return {"specversion": "1.0", "id": eid, "source": "ieso://endpoint/ep-demo", "type": "com.ieso.AiInferenceText",
+            "time": iso_time, "data": base}
+
+
+def test_ai_texts_stored_apart_from_incidents(tmp_path):
+    """FR-25: inference text goes to its own table (deduped by id), never to events: the fleet view, the
+    investigator's incidents and the Detections stream never see prompts. Listed newest first with previews and
+    matched case-insensitively; one exchange reads in full."""
+    c = client(tmp_path)
+    t0 = "2026-12-15T10:00:00.000Z"
+    batch = [_text_event("txt-1", t0), _text_event("txt-2", "2026-12-15T10:01:00.000Z", prompt="x" * 500,
+                                                   reply="Second", model="gpt-5.5", provider="openai")]
+    assert c.post("/v1/events", headers=CERT, json=batch).json() == {"accepted": 2, "duplicates": 0}
+    assert c.post("/v1/events", headers=CERT, json=batch[:1]).json() == {"accepted": 0, "duplicates": 1}
+    assert c.get("/v1/incidents", headers=CERT, params={"endpoint": "ep-demo"}).json() == []
+    fleet = c.get("/v1/admin/fleet").json()
+    assert isinstance(fleet, list)
+    assert "txt-1" not in json.dumps(fleet) and "Fix" not in json.dumps(fleet)
+    start = int(datetime(2026, 12, 15, 9, tzinfo=timezone.utc).timestamp() * 1000)
+    rows = c.get("/v1/admin/ai_texts", params={"endpoint": "$__all", "start": start, "end": start + 7_200_000}).json()
+    assert [r["id"] for r in rows] == ["txt-2", "txt-1"]
+    first = rows[1]
+    assert first["prompt"] == "Fix the\\ntest" or first["prompt"].startswith("Fix the")
+    assert first["tools"] == "Edit" and first["tokens"] == "120 / 30" and first["user"].startswith("unknown user")
+    assert len(rows[0]["prompt"]) <= 160 and rows[0]["prompt"].endswith("…")
+    only = c.get("/v1/admin/ai_texts", params={"endpoint": "ep-demo", "start": start, "end": start + 7_200_000,
+                                                "match": "GPT"}).json()
+    assert [r["id"] for r in only] == ["txt-2"]
+    full = {r["part"]: r["text"] for r in c.get("/v1/admin/ai_texts/txt-2").json()}
+    assert full["Prompt"] == "x" * 500 and full["Reply"] == "Second" and "openai gpt-5.5 via proxy" in full["Exchange"]
+    assert '"name": "Edit"' in full["Tool calls"]
+    assert c.get("/v1/admin/ai_texts/$text").json()[0]["part"] == ""
+    empty = c.get("/v1/admin/ai_texts", params={"endpoint": "ep-demo", "start": 1, "end": 2}).json()
+    assert len(empty) == 1 and "--ai-inference-text" in empty[0]["prompt"]

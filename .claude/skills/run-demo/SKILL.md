@@ -51,7 +51,7 @@ sudo env HOME="$HOME" ./build/debug/sensor/host/ieso-sensor --target DemoApp --d
   --probe-key $C/probe-signing.pub.pem --app-backend https://app-backend:9443/health \
   --demo-proxy http://localhost:8889 --app-backend-direct localhost:9443 --identity-key $C/identity-hmac.key \
   --file-watch-policy "$HOME/Library/Application Support/ieso/file-watch.json" \
-  --system-wide --process-names plain --process-graph --resolve-hosts --ai-workloads --ai-files
+  --system-wide --process-names plain --process-graph --resolve-hosts --ai-workloads --ai-files --ai-inference-text
 ```
 `--process-graph` sends an asset-graph snapshot every minute: Grafana's **Ieso - asset graph** dashboard (Node Graph
 of every process and how they interact; red nodes had an incident).
@@ -62,6 +62,15 @@ log says `eslogger unavailable` and tools come from 250 ms polling.
 `--ai-files` adds every file those workloads touch: teal `ai_file` edges in the asset graph and the **Files touched
 by AI workloads** table under it. With Full Disk Access it uses eslogger file events (log: `AI file activity on
 (--ai-files): eslogger file events…`); without, only files held open (polled).
+`--ai-inference-text` adds what workloads ask remote models (FR-25): the **What AI workloads asked remote models**
+tables (endpoint and asset-graph dashboards; click a prompt to read it in full). Two sources:
+- **The AI tap** (needs `brew install mitmproxy`; `scripts/demo_up.sh --ai-tap` does the routing step below for
+  you, once the tap answers): the sensor runs it on 127.0.0.1:8890 (log: `AI inference text on
+  (--ai-inference-text): AI tap on 127.0.0.1:8890…`). Apps reach it only after `scripts/ai_tap.sh on` (trusts the
+  demo AI-tap CA in your login keychain, macOS asks to confirm; sets a PAC on each network service, sudo; AI hosts
+  only, direct fallback). For CLI agents run the lines `scripts/ai_tap.sh env` prints in their shell. **Always run
+  `scripts/ai_tap.sh off` after the demo** (restores the proxy setting, removes the CA).
+- **Agent transcripts** (no setup): Claude Code and Codex turns of the people running them.
 `--system-wide` adds crashes and power incidents for **every** process (pink *Power* rows; `/cause-power`).
 `--process-names plain` is the demo's tenant opt-in: without it, other processes appear as `proc-…` hashes.
 Wait for `backend reachable: online`, `collector TLSv1.3 / control plane TLSv1.3` and `identity stamping on`.

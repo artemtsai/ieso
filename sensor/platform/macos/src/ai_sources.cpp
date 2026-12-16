@@ -204,6 +204,97 @@ SRESULT EsloggerFileSource::loop(std::vector<std::string> argv) {
   return SRESULT::Ok;  // the Subprocess destructor terminates and reaps eslogger
 }
 
+// ---------------- AiTapSource ----------------
+
+AiTapSource::~AiTapSource() { (void)stop(); }  // NoOp when never started
+
+SRESULT AiTapSource::start(const AiTapOptions& opts) {
+  if (thread_.joinable()) return SRESULT::NoOp;
+  if (opts.mitmdump.empty() || opts.mitmdump[0] != '/' || opts.port <= 0 || opts.port > 65535) {
+    return SRESULT::InvalidArgument;
+  }
+  std::error_code ec;
+  if (!std::filesystem::exists(opts.mitmdump, ec) || !std::filesystem::exists(opts.script, ec)) {
+    return SRESULT::NotFound;
+  }
+  std::vector<std::string> argv = {opts.mitmdump, "--listen-host", "127.0.0.1", "--listen-port",
+                                   std::to_string(opts.port), "--set", "flow_detail=0", "--set",
+                                   "termlog_verbosity=warn", "--set", "ieso_providers=" + opts.providers};
+  if (!opts.confdir.empty()) {
+    argv.push_back("--set");
+    argv.push_back("confdir=" + opts.confdir);
+  }
+  if (!opts.allow_hosts.empty()) {
+    argv.push_back("--allow-hosts");
+    argv.push_back(opts.allow_hosts);
+  }
+  argv.push_back("-s");
+  argv.push_back(opts.script);
+  stop_.store(false);
+  running_.store(true);
+  thread_ = std::thread([this, argv] { (void)loop(argv); });  // loop() always returns Ok
+  return SRESULT::Ok;
+}
+
+SRESULT AiTapSource::stop() {
+  if (!thread_.joinable()) return SRESULT::NoOp;
+  stop_.store(true);
+  thread_.join();
+  running_.store(false);
+  return SRESULT::Ok;
+}
+
+SRESULT AiTapSource::drain(std::vector<AiTapLine>& out) {
+  std::lock_guard<std::mutex> lock(mu_);
+  out.swap(queue_);
+  queue_.clear();
+  return running_.load() || !out.empty() ? SRESULT::Ok : SRESULT::Closed;
+}
+
+SRESULT AiTapSource::dropped(std::int64_t& out) const {
+  out = dropped_.load();
+  return SRESULT::Ok;
+}
+
+SRESULT AiTapSource::loop(std::vector<std::string> argv) {
+  constexpr int kMaxQuickFailures = 5;  // exits without one exchange line: given up after these
+  int failures = 0;
+  while (!stop_.load() && failures < kMaxQuickFailures) {
+    std::unique_ptr<Subprocess> p;
+    if (HS_FAILED(Subprocess::Spawn(argv, p))) break;
+    std::uint64_t lines = 0;
+    std::string last_error;
+    while (!stop_.load()) {
+      std::string line;
+      const SRESULT r = p->read_line(line, std::chrono::milliseconds(250));
+      if (r == SRESULT::Timeout) continue;
+      if (r != SRESULT::Ok) break;  // mitmdump exited
+      AiTapLine t;
+      const SRESULT pr = parse_ai_tap_line(line, t.kind, t.e);
+      if (pr == SRESULT::CorruptData) {  // mitmdump's own log lines
+        if (line.find("rror") != std::string::npos) last_error = line.substr(0, 200);
+        continue;
+      }
+      if (pr != SRESULT::Ok) continue;  // the addon's status lines
+      ++lines;
+      std::lock_guard<std::mutex> lock(mu_);
+      if (queue_.size() >= kMaxQueue) {
+        dropped_.fetch_add(1);
+        continue;
+      }
+      queue_.push_back(std::move(t));
+    }
+    if (stop_.load()) break;
+    failures = lines == 0 ? failures + 1 : 0;
+    HS_TRACE_WARNING(kComponent, "AI tap exited after {} lines{}{}; restarting in 5 s", lines,
+                     last_error.empty() ? "" : ": ", last_error);
+    for (int i = 0; i < 20 && !stop_.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(250));
+  }  // Subprocess destructor terminates and reaps mitmdump
+  if (!stop_.load()) HS_TRACE_ERROR(kComponent, "AI tap keeps failing; inference text comes from transcripts only");
+  running_.store(false);
+  return SRESULT::Ok;
+}
+
 // ---------------- AiHostResolver ----------------
 
 SRESULT AiHostResolver::Create(std::vector<AiProvider> providers, std::chrono::milliseconds period,

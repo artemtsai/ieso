@@ -12,6 +12,10 @@
  *   - files (`--ai-files`): what workload processes touch on disk, from eslogger file events of the programs they
  *     run (root + Full Disk Access), else the files they hold open (polled); posted as AiFileActivity for the
  *     asset graph, never as detections.
+ *   - inference text (`--ai-inference-text`, FR-25): prompts and replies, from the AI tap (a local mitmproxy that
+ *     decrypts AI-provider hosts only; a client port is attributed to its process through its loopback socket)
+ *     and from agent transcripts (Claude Code, Codex) of the users running workloads. Deduped, capped, posted as
+ *     AiInferenceText. Tap traffic also counts as remote inference (it no longer shows as AI API connections).
  *   Cost: a 5 s sweep while idle; fast work (250 ms tree poll, 2 s GPU, 10 s network) only while a workload exists.
  *   Detections are capped per rolling minute. argv stays on the Mac.
  */
@@ -29,6 +33,7 @@
 
 #include "ieso/core/actor.hpp"
 #include "ieso/core/ai_files.hpp"
+#include "ieso/core/ai_texts.hpp"
 #include "ieso/core/ai_workload.hpp"
 #include "ieso/core/clock.hpp"
 #include "ieso/core/event_factory.hpp"
@@ -62,6 +67,15 @@ struct AiWorkloadOptions {
   std::chrono::milliseconds files_restart{3000};   ///< eslogger file stream restarts at most this often.
   AiFileLedgerOptions ledger;                      ///< File ledger bounds.
   std::size_t max_members_reported = 1024;         ///< Workload processes remembered for AiFileActivity.
+  bool texts = false;                              ///< `--ai-inference-text`: prompts and replies (FR-25).
+  bool tap = true;                                 ///< Run the AI tap (needs tap_opts.mitmdump).
+  AiTapOptions tap_opts;                           ///< How (allow_hosts and providers filled from the catalog).
+  bool transcripts = true;                         ///< Tail agent transcripts.
+  std::vector<std::string> transcript_homes;       ///< Homes to tail (tests); empty = workload owners' homes.
+  std::chrono::milliseconds transcripts_poll{3000};   ///< Transcript read cadence.
+  std::chrono::milliseconds transcripts_rescan{30000};  ///< New transcript files looked for this often.
+  AiTailerOptions tailer;                          ///< Tailer bounds; its limits cap tap exchanges too.
+  AiTextGateOptions text_gate;                     ///< Dedupe and caps.
 };
 
 /**
@@ -141,6 +155,19 @@ class AiWorkloadActor final : public Actor {
   /// @brief File pass: drain eslogger or poll open files, restart the selection, post when due.
   /// @param[in] now_ms Ms. @return SRESULT::Ok or a post failure.
   SRESULT files_pass(std::int64_t now_ms);
+  /// @brief Inference-text pass: tap lines, transcripts, posts. @param[in] now_ms Ms.
+  /// @return SRESULT::Ok or a post failure.
+  SRESULT texts_pass(std::int64_t now_ms);
+  /**
+   * @brief The process behind an AI tap client port (its loopback socket to the tap); cached.
+   * @param[in] port Client port. @param[in] provider Provider (an unknown process calling it becomes a workload).
+   * @param[in] now_ms Ms. @param[out] pid Pid.
+   * @return SRESULT::Ok or NotFound.
+   */
+  SRESULT tap_client(std::int64_t port, const std::string& provider, std::int64_t now_ms, std::int64_t& pid);
+  /// @brief Posts one AiInferenceText (gated). @param[in] e Exchange. @param[in] pid Process (0 = unknown).
+  /// @param[in] now_ms Ms. @return SRESULT::Ok or a post failure.
+  SRESULT emit_text(AiExchange e, std::int64_t pid, std::int64_t now_ms);
   /// @brief Is @p name public (a catalog product, a system binary)? @param[in] name Name. @param[out] out Result.
   /// @return SRESULT::Ok.
   SRESULT is_public(const std::string& name, bool& out) const;
@@ -182,6 +209,15 @@ class AiWorkloadActor final : public Actor {
   std::int64_t programs_restart_ms_ = 0;   ///< Last restart.
   std::int64_t next_files_post_ = 0;       ///< Due.
   std::int64_t next_files_poll_ = 0;       ///< Due.
+  // --ai-inference-text
+  std::unique_ptr<AiTapSource> tap_;       ///< The AI tap.
+  AiTranscriptTailer tailer_;              ///< Agent transcripts.
+  AiTextGate gate_;                        ///< Dedupe and caps.
+  std::map<std::int64_t, std::pair<std::int64_t, std::int64_t>> tap_ports_;  ///< client port -> (pid, ms).
+  std::set<std::string> homes_;            ///< Homes whose transcripts are tailed.
+  std::int64_t next_transcripts_ = 0;      ///< Due.
+  std::int64_t next_rescan_ = 0;           ///< Due.
+  std::int64_t texts_posted_ = 0;          ///< Posted (traces).
 };
 
 }  // namespace ieso::macos

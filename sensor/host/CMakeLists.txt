@@ -7,3 +7,5 @@ if(APPLE)
 else()
   target_link_libraries(ieso-sensor PRIVATE ieso_actors)
 endif()
+# FR-25: the AI tap's mitmproxy addon, next to the binary (<build>/sensor/tools/ai_tap.py; --ai-tap-script overrides).
+configure_file(${CMAKE_SOURCE_DIR}/sensor/tools/ai_tap.py ${CMAKE_BINARY_DIR}/sensor/tools/ai_tap.py COPYONLY)
